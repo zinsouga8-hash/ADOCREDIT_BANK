@@ -4,7 +4,6 @@ import {
   CURRENCY_LIST,
   CurrencyCode,
   FINANCING_STATUS_LABELS,
-  SIMULATION_LEGAL_NOTICE,
   TX_STATUS_LABELS,
   TX_TYPE_LABELS,
   formatMoney,
@@ -54,7 +53,7 @@ export function TransactionsHistoryView({
             Historique des transactions
           </h2>
           <p className="text-sm text-[#64748B] dark:text-slate-400">
-            Consultez et téléchargez les justificatifs PDF de vos opérations simulées.
+            Consultez et téléchargez les justificatifs PDF de vos opérations bancaires.
           </p>
         </div>
         <button
@@ -274,7 +273,7 @@ export function FinancingView({
               >
                 {CURRENCY_LIST.map((c) => (
                   <option key={c.code} value={c.code}>
-                    {c.code}
+                    {c.code} – {c.name}
                   </option>
                 ))}
               </select>
@@ -341,7 +340,7 @@ export function FinancingView({
           </div>
 
           <div className="rounded-lg bg-[#F4F6F9] p-3 text-xs text-[#0B1F3A] dark:bg-[#142D4E] dark:text-slate-200">
-            Mensualité indicative de simulation (hors intérêts) :{' '}
+            Mensualité indicative estimée (hors intérêts) :{' '}
             <span className="font-mono-tabular font-bold">
               {formatMoney(monthlyIndicative, currency)} / mois
             </span>
@@ -464,7 +463,7 @@ export function DocumentsView({
           Documents et relevés bancaires
         </h2>
         <p className="text-xs font-medium text-[#64748B] dark:text-slate-400">
-          {SIMULATION_LEGAL_NOTICE}
+          Relevés bancaires, justificatifs d’opérations et synthèses de financement ADOCREDIT BANK.
         </p>
       </div>
 
@@ -506,7 +505,7 @@ export function DocumentsView({
           <button
             type="button"
             onClick={() =>
-              downloadAuthenticatedFile('/api/client/documents/transactions/csv', 'Historique-Simulation.csv')
+              downloadAuthenticatedFile('/api/client/documents/transactions/csv', 'ADOCREDIT-Historique.csv')
             }
             className="flex w-full items-center justify-between rounded-lg border border-slate-200 p-3 text-left text-sm hover:bg-[#F4F6F9] dark:border-slate-700 dark:hover:bg-[#142D4E]"
           >
@@ -608,7 +607,7 @@ export function NotificationsView({
             Centre de notifications
           </h2>
           <p className="text-sm text-[#64748B]">
-            Alertes de sécurité, opérations simulées et décisions administratives.
+            Alertes de sécurité, opérations bancaires et décisions administratives.
           </p>
         </div>
         {notifications.some((n) => !n.isRead) && (
@@ -832,7 +831,7 @@ export function ProfileSettingsView() {
               >
                 {CURRENCY_LIST.map((c) => (
                   <option key={c.code} value={c.code}>
-                    {c.code} ({c.symbol})
+                    {c.code} – {c.name}
                   </option>
                 ))}
               </select>

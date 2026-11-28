@@ -50,7 +50,7 @@ export function AdminCardsView({
     });
     setEditingLimitsId(null);
     await onRefresh();
-    setFeedback('Plafonds de simulation mis à jour.');
+    setFeedback('Plafonds de carte mis à jour.');
   };
 
   return (
@@ -401,7 +401,7 @@ export function AdminFinancingView({
           Gestion des demandes de financement ({financing.length})
         </h2>
         <p className="text-sm text-[#64748B]">
-          Examinez les dossiers fictifs, commentez et validez ou refusez les financements.
+          Examinez les dossiers de financement, commentez et validez ou refusez les demandes.
         </p>
       </div>
 
@@ -435,7 +435,7 @@ export function AdminFinancingView({
               </div>
               <div className="text-sm text-[#0B1F3A] dark:text-slate-200">
                 <span className="font-semibold">Motif :</span> {f.purpose} ·{' '}
-                <span className="font-semibold">Profession :</span> {f.employmentInfo} (Revenu fictif :{' '}
+                <span className="font-semibold">Profession :</span> {f.employmentInfo} (Revenu mensuel déclaré :{' '}
                 {formatMoney(f.monthlyIncomeCents, f.currency)}/mois)
               </div>
 

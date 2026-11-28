@@ -96,7 +96,7 @@ router.post('/accounts', async (req: AuthRequest, res) => {
     await bankStore.createNotification({
       userId: user.id,
       category: 'account',
-      title: 'Nouveau compte simulé ouvert',
+      title: 'Nouveau compte ouvert',
       message: `${ACCOUNT_TYPE_LABELS[accountType]} (${account.accountNumber}) ouvert en ${currency}.`,
       emailSent: false,
     });
@@ -163,7 +163,7 @@ router.post('/transactions/deposit', async (req: AuthRequest, res) => {
     await bankStore.createNotification({
       userId: user.id,
       category: 'transaction',
-      title: tx.status === 'pending' ? 'Dépôt simulé en attente' : 'Dépôt simulé crédité',
+      title: tx.status === 'pending' ? 'Dépôt en attente' : 'Dépôt crédité',
       message: `${formatMoney(amountCents, account.currency)} sur ${account.label} (${tx.reference}).`,
       emailSent: false,
     });
@@ -183,7 +183,7 @@ router.post('/transactions/deposit', async (req: AuthRequest, res) => {
     res.status(201).json({ transaction: tx });
   } catch (err: any) {
     console.error('[DEPOSIT-ERROR]', err);
-    res.status(400).json({ error: 'Impossible d’effectuer le dépôt simulé.' });
+    res.status(400).json({ error: 'Impossible d’effectuer le dépôt.' });
   }
 });
 
@@ -223,7 +223,7 @@ router.post('/transactions/withdraw', async (req: AuthRequest, res) => {
     await bankStore.createNotification({
       userId: user.id,
       category: 'transaction',
-      title: tx.status === 'pending' ? 'Retrait simulé en attente' : 'Retrait simulé effectué',
+      title: tx.status === 'pending' ? 'Retrait en attente' : 'Retrait effectué',
       message: `${formatMoney(amountCents, account.currency)} depuis ${account.label} (${tx.reference}).`,
       emailSent: false,
     });
@@ -245,7 +245,7 @@ router.post('/transactions/withdraw', async (req: AuthRequest, res) => {
     if (err?.message === 'INSUFFICIENT_FUNDS') {
       return res.status(400).json({ error: 'Solde disponible insuffisant pour ce retrait.' });
     }
-    res.status(400).json({ error: 'Impossible d’effectuer le retrait simulé.' });
+    res.status(400).json({ error: 'Impossible d’effectuer le retrait.' });
   }
 });
 
@@ -325,7 +325,7 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
     await bankStore.createNotification({
       userId: user.id,
       category: 'transaction',
-      title: tx.status === 'pending' ? 'Virement en attente de validation' : 'Virement simulé exécuté',
+      title: tx.status === 'pending' ? 'Virement en attente de validation' : 'Virement exécuté',
       message: `${formatMoney(amountCents, fromAccount.currency)} — ${fullDesc} (${tx.reference}).`,
       emailSent: isSmtpConfigured,
     });
@@ -333,11 +333,11 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
     if (isSmtpConfigured) {
       await sendBankEmail({
         to: user.email,
-        subject: `ADOCREDIT BANK — Confirmation de virement simulé (${tx.reference})`,
-        text: `Virement simulé de ${formatMoney(amountCents, fromAccount.currency)} (${TX_STATUS_LABELS[tx.status]}).`,
+        subject: `ADOCREDIT BANK — Confirmation de virement (${tx.reference})`,
+        text: `Virement de ${formatMoney(amountCents, fromAccount.currency)} (${TX_STATUS_LABELS[tx.status]}).`,
         html: buildInstitutionalEmailHtml('Opération de virement enregistrée', [
           `Bonjour ${user.firstName},`,
-          `Votre virement simulé référencé ${tx.reference} d’un montant de ${formatMoney(amountCents, fromAccount.currency)} a été enregistré avec le statut : ${TX_STATUS_LABELS[tx.status]}.`,
+          `Votre virement référencé ${tx.reference} d’un montant de ${formatMoney(amountCents, fromAccount.currency)} a été enregistré avec le statut : ${TX_STATUS_LABELS[tx.status]}.`,
           `Description : ${fullDesc}`,
         ]),
       });
@@ -360,7 +360,7 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
     if (err?.message === 'INSUFFICIENT_FUNDS') {
       return res.status(400).json({ error: 'Solde disponible insuffisant pour ce virement.' });
     }
-    res.status(400).json({ error: 'Échec lors du virement simulé.' });
+    res.status(400).json({ error: 'Échec lors de l’exécution du virement.' });
   }
 });
 
@@ -387,7 +387,7 @@ router.post('/transactions/merchant-payment', async (req: AuthRequest, res) => {
     }
     const amountCents = Math.round(amount * 100);
     if (amountCents > card.dailyLimitCents) {
-      return res.status(400).json({ error: 'Montant supérieur au plafond journalier simulé de la carte.' });
+      return res.status(400).json({ error: 'Montant supérieur au plafond journalier autorisé de la carte.' });
     }
 
     const account = await bankStore.getAccountById(card.accountId);
@@ -401,13 +401,13 @@ router.post('/transactions/merchant-payment', async (req: AuthRequest, res) => {
       operationType: 'merchant_payment',
       amountCents,
       currency: account.currency,
-      description: `Paiement simulé chez ${merchantName} (${card.maskedPanSim})`,
+      description: `Paiement par carte chez ${merchantName} (${card.maskedPanSim})`,
     });
 
     await bankStore.createNotification({
       userId: user.id,
       category: 'card',
-      title: 'Paiement marchand simulé',
+      title: 'Paiement par carte effectué',
       message: `${formatMoney(amountCents, account.currency)} chez ${merchantName} (${card.maskedPanSim}).`,
       emailSent: false,
     });
@@ -417,12 +417,12 @@ router.post('/transactions/merchant-payment', async (req: AuthRequest, res) => {
     if (err?.message === 'INSUFFICIENT_FUNDS') {
       return res.status(400).json({ error: 'Solde insuffisant sur le compte rattaché à la carte.' });
     }
-    res.status(400).json({ error: 'Impossible d’effectuer le paiement marchand simulé.' });
+    res.status(400).json({ error: 'Impossible d’effectuer le paiement par carte.' });
   }
 });
 
 // -----------------------------------------------------------------------------
-// CARDS (VIRTUAL, DEBIT, PREPAID, PREMIUM — STRICTLY TEST / SIMULATION)
+// CARDS (VIRTUAL, DEBIT, PREPAID, PREMIUM)
 // -----------------------------------------------------------------------------
 router.get('/cards', async (req: AuthRequest, res) => {
   const cards = await bankStore.listUserCards(req.user!.id);
@@ -450,7 +450,7 @@ router.post('/cards', async (req: AuthRequest, res) => {
       return res.status(400).json({ error: 'Le compte associé doit être actif.' });
     }
 
-    // Virtual & prepaid test cards are provisioned immediately; physical debit/premium await admin approval
+    // Virtual & prepaid cards are provisioned immediately; physical debit/premium await admin approval
     const initialStatus = cardType === 'virtual' || cardType === 'prepaid' ? 'active' : 'pending';
     const dailyLimitCents =
       cardType === 'premium' ? 50000000 : cardType === 'debit' ? 20000000 : 10000000;
@@ -742,7 +742,7 @@ router.get('/documents/statement/:accountId/pdf', async (req: AuthRequest, res) 
     await bankStore.createDocument({
       userId: user.id,
       docType: 'statement',
-      title: `Relevé simulé — ${account.label}`,
+      title: `Relevé bancaire — ${account.label}`,
       reference,
       metadataJson: { accountId: account.id },
     });
@@ -780,7 +780,7 @@ router.get('/documents/receipt/:txId/pdf', async (req: AuthRequest, res) => {
     await bankStore.createDocument({
       userId: user.id,
       docType: 'tx_receipt',
-      title: `Justificatif simulé — ${tx.reference}`,
+      title: `Justificatif d’opération — ${tx.reference}`,
       reference,
       metadataJson: { txId: tx.id },
     });
@@ -856,7 +856,7 @@ router.get('/documents/transactions/csv', async (req: AuthRequest, res) => {
     .join('\n');
 
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', 'attachment; filename="ADOCREDIT-Historique-Simulation.csv"');
+  res.setHeader('Content-Disposition', 'attachment; filename="ADOCREDIT-Historique.csv"');
   res.send('\uFEFF' + header + rows);
 });
 

@@ -52,7 +52,7 @@ export async function ensureEnvSuperAdmin(): Promise<void> {
           phone: '+33 1 00 00 00 00',
           birthDate: '1990-01-01',
           country: 'France',
-          address: 'Siège institutionnel fictif ADOCREDIT BANK, Paris',
+          address: '24 Avenue de l’Opéra, 75001 Paris, France',
           passwordHash,
           pinHash,
           preferredCurrency: 'EUR',

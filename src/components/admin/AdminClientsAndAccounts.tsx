@@ -40,7 +40,7 @@ export function AdminClientsView({
   } | null>(null);
   const [feedback, setFeedback] = useState('');
 
-  // Create test client form
+  // Create client form
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
@@ -198,7 +198,7 @@ export function AdminClientsView({
           >
             {CURRENCY_LIST.map((c) => (
               <option key={c.code} value={c.code}>
-                {c.code}
+                {c.code} – {c.name}
               </option>
             ))}
           </select>
@@ -497,7 +497,7 @@ export function AdminAccountsView({
           Gestion des comptes bancaires
         </h2>
         <p className="text-sm text-[#64748B]">
-          Ouverture, suspension et régularisation comptable justifiée des comptes simulés.
+          Ouverture, suspension et régularisation comptable justifiée des comptes bancaires.
         </p>
       </div>
 
@@ -541,7 +541,7 @@ export function AdminAccountsView({
           >
             {CURRENCY_LIST.map((c) => (
               <option key={c.code} value={c.code}>
-                {c.code}
+                {c.code} – {c.name}
               </option>
             ))}
           </select>

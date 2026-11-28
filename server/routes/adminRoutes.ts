@@ -98,7 +98,7 @@ router.post('/bootstrap', verifyCsrfHeader, bootstrapLimiter, async (req, res) =
       phone: '+33 1 00 00 00 00',
       birthDate: '1990-01-01',
       country: 'France',
-      address: 'Siège fictif ADOCREDIT BANK, Paris, France',
+      address: '24 Avenue de l’Opéra, 75001 Paris, France',
       passwordHash,
       pinHash,
       preferredCurrency: 'EUR',
@@ -697,7 +697,7 @@ router.patch('/cards/:id/limits', requirePermission('cards:write'), async (req: 
     adminUserId: req.user!.id,
     targetUserId: card.userId,
     actionType: 'card.limits_update',
-    reason: 'Modification des plafonds de simulation',
+    reason: 'Modification des plafonds de carte',
     payloadJson: { cardId: card.id, ...parsed.data },
   });
 
@@ -853,7 +853,7 @@ router.post('/financing/:id/decision', requirePermission('financing:write'), asy
           operationType: 'financing_disbursement',
           amountCents: existing.amountCents,
           currency: existing.currency,
-          description: `Versement financement simulé (${existing.reference})`,
+          description: `Versement de financement (${existing.reference})`,
           reviewedBy: req.user!.id,
         });
       }
@@ -1077,7 +1077,7 @@ router.get('/backup', requirePermission('system:backup'), async (req: AuthReques
     adminUserId: req.user!.id,
     targetUserId: null,
     actionType: 'system.backup_export',
-    reason: 'Export complet de sauvegarde de simulation',
+    reason: 'Export complet de sauvegarde système',
     payloadJson: {},
   });
   res.setHeader('Content-Type', 'application/json');

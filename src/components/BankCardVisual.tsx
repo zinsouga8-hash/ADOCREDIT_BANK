@@ -50,12 +50,12 @@ export function BankCardVisual({ card, compact = false }: BankCardVisualProps) {
             </div>
           </div>
           <div className="border border-white/40 px-2 py-0.5 text-[10px] font-semibold tracking-widest text-white">
-            SIMULATION
+            CARTE BANCAIRE
           </div>
         </div>
 
         <div className="my-auto flex items-center gap-3 pt-2">
-          {/* Geometric simulated chip SVG */}
+          {/* Geometric EMV chip SVG */}
           <svg
             width="36"
             height="26"
@@ -68,7 +68,7 @@ export function BankCardVisual({ card, compact = false }: BankCardVisualProps) {
             <path d="M12 1V25M24 1V25M1 9H12M24 9H35M1 17H12M24 17H35" stroke="#CBD5E1" strokeWidth="1" />
           </svg>
           <span className="text-[10px] tracking-widest text-slate-300 uppercase">
-            Carte de démonstration
+            Réseau international
           </span>
         </div>
 
@@ -84,7 +84,7 @@ export function BankCardVisual({ card, compact = false }: BankCardVisualProps) {
               </div>
             </div>
             <div className="shrink-0 text-right">
-              <div className="text-[10px] tracking-wider text-slate-300 uppercase">Exp. fictive</div>
+              <div className="text-[10px] tracking-wider text-slate-300 uppercase">Expire fin</div>
               <div className="font-mono-tabular text-xs font-medium text-white">
                 {card.expirySim}
               </div>

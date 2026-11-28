@@ -38,7 +38,7 @@ import type {
   FinancingRequest,
 } from '../types/api.ts';
 import { BalanceChart, ChartPoint } from '../components/BalanceChart.tsx';
-import { SimulationNoticeBar, StatusText } from '../components/StatusText.tsx';
+import { StatusText } from '../components/StatusText.tsx';
 import { AccountsView, DepositWithdrawView, TransfersView } from '../components/client/ClientAccountsAndOps.tsx';
 import { BeneficiariesView, CardsView } from '../components/client/ClientCardsAndBeneficiaries.tsx';
 import {
@@ -178,7 +178,7 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
             ADOCREDIT BANK
           </div>
           <div className="mt-1 text-[11px] text-slate-300">
-            Espace Client · Simulation
+            Banque numérique
           </div>
         </div>
 
@@ -278,8 +278,6 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <SimulationNoticeBar />
-
         {/* Top Bar Contract (3 zones) */}
         <header className="flex items-center justify-between gap-8 border-b border-slate-200 bg-white px-6 py-3.5 dark:border-slate-800 dark:bg-[#0B1F3A]">
           <div className="flex items-center gap-3 min-w-0">

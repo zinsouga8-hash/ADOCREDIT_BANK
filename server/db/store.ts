@@ -48,7 +48,7 @@ const DEFAULT_SETTINGS: SystemSettingsMap = {
   pendingTxThresholdEur: 25000,
   allowNewRegistrations: true,
   simulationNotice:
-    'ADOCREDIT BANK — Environnement de simulation bancaire. Aucune opération financière réelle.',
+    'ADOCREDIT BANK — Banque numérique.',
 };
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -2197,7 +2197,7 @@ class BankStore {
       ]);
     return {
       exportedAt: new Date().toISOString(),
-      platform: 'ADOCREDIT BANK (Simulation)',
+      platform: 'ADOCREDIT BANK — Banque numérique',
       backendMode: this.getBackendMode(),
       users: users.map(({ passwordHash: _ph, pinHash: _pinh, ...safe }) => safe),
       accounts,

@@ -374,7 +374,7 @@ export function AdminAuditAndSystemView({ canBackup }: { canBackup: boolean }) {
             Journalisation, audit et sauvegardes
           </h2>
           <p className="text-sm text-[#64748B]">
-            Historique immuable des connexions, actions sensibles et paramètres de simulation.
+            Historique immuable des connexions, actions sensibles et paramètres système.
           </p>
         </div>
         {canBackup && (

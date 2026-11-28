@@ -19,7 +19,7 @@ function renderHeader(doc: PDFKit.PDFDocument, docTitle: string, reference: stri
     .fillColor('#CBD5E1')
     .font('Helvetica')
     .fontSize(9.5)
-    .text('Siège fictif : 24 Avenue de l’Opéra, Paris, France · Plateforme de simulation', 44, 48);
+    .text('Banque numérique · 24 Avenue de l’Opéra, 75001 Paris, France', 44, 48);
   doc
     .fillColor('#FFFFFF')
     .font('Helvetica-Bold')
@@ -30,18 +30,17 @@ function renderHeader(doc: PDFKit.PDFDocument, docTitle: string, reference: stri
     .fontSize(9)
     .text(`Réf : ${reference}`, 360, 30, { align: 'right', width: doc.page.width - 404 });
 
-  // Mandatory simulation banner
-  doc.rect(44, 106, doc.page.width - 88, 28).fillAndStroke('#F4F6F9', '#0B1F3A');
+  doc.rect(44, 106, doc.page.width - 88, 26).fillAndStroke('#F4F6F9', '#0B1F3A');
   doc
     .fillColor('#0B1F3A')
     .font('Helvetica-Bold')
     .fontSize(8.5)
-    .text(SIMULATION_LEGAL_NOTICE, 44, 116, {
+    .text(SIMULATION_LEGAL_NOTICE, 44, 115, {
       align: 'center',
       width: doc.page.width - 88,
     });
 
-  doc.y = 152;
+  doc.y = 150;
 }
 
 function renderFooter(doc: PDFKit.PDFDocument) {
@@ -95,9 +94,9 @@ export function generateStatementPdf(params: {
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
 
-    renderHeader(doc, 'RELEVÉ DE COMPTE BANCAIRE SIMULÉ', params.reference);
+    renderHeader(doc, 'RELEVÉ DE COMPTE BANCAIRE', params.reference);
 
-    doc.fillColor('#0B1F3A').font('Helvetica-Bold').fontSize(10.5).text('Titulaire du compte simulé', 44, doc.y);
+    doc.fillColor('#0B1F3A').font('Helvetica-Bold').fontSize(10.5).text('Titulaire du compte', 44, doc.y);
     doc.font('Helvetica').fontSize(9.5).fillColor('#1E293B');
     doc.text(`${params.clientName} (${params.clientCode})`);
     doc.text(`${params.clientAddress}, ${params.clientCountry}`);
@@ -113,7 +112,7 @@ export function generateStatementPdf(params: {
     );
     doc.font('Helvetica').fontSize(9).fillColor('#334155');
     doc.text(`N° de compte : ${params.account.accountNumber}`, 56, boxTop + 26);
-    doc.text(`IBAN fictif : ${params.account.ibanSim}`, 56, boxTop + 40);
+    doc.text(`IBAN : ${params.account.ibanSim}`, 56, boxTop + 40);
 
     doc.font('Helvetica-Bold').fillColor('#0B1F3A');
     doc.text(
@@ -141,7 +140,7 @@ export function generateStatementPdf(params: {
         if (doc.y > doc.page.height - 90) {
           renderFooter(doc);
           doc.addPage();
-          renderHeader(doc, 'RELEVÉ DE COMPTE BANCAIRE SIMULÉ (SUITE)', params.reference);
+          renderHeader(doc, 'RELEVÉ DE COMPTE BANCAIRE (SUITE)', params.reference);
         }
         const y = doc.y;
         const dateStr = new Date(tx.createdAt).toLocaleDateString('fr-FR');
@@ -189,17 +188,17 @@ export function generateTransactionReceiptPdf(params: {
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
 
-    renderHeader(doc, 'JUSTIFICATIF D’OPÉRATION BANCAIRE SIMULÉE', params.reference);
+    renderHeader(doc, 'JUSTIFICATIF D’OPÉRATION BANCAIRE', params.reference);
 
     const rows: Array<[string, string]> = [
       ['Référence d’opération', params.reference],
       ['Client titulaire', `${params.clientName} (${params.clientCode})`],
       ['Type d’opération', TX_TYPE_LABELS[params.operationType as keyof typeof TX_TYPE_LABELS] || params.operationType],
       ['Statut', TX_STATUS_LABELS[params.status as keyof typeof TX_STATUS_LABELS] || params.status],
-      ['Montant simulé', formatMoney(params.amountCents, params.currency)],
+      ['Montant de l’opération', formatMoney(params.amountCents, params.currency)],
       ['Montant crédité / cible', formatMoney(params.convertedAmountCents, params.targetCurrency)],
-      ['Compte émetteur', params.fromAccountNumber || 'Externe / Simulation'],
-      ['Compte / Bénéficiaire cible', params.toAccountLabel || 'Externe / Simulation'],
+      ['Compte émetteur', params.fromAccountNumber || 'Compte externe'],
+      ['Compte / Bénéficiaire cible', params.toAccountLabel || 'Compte externe'],
       ['Motif / Description', params.description],
       ['Date et heure', new Date(params.createdAt).toLocaleString('fr-FR')],
     ];
@@ -239,14 +238,14 @@ export function generateFinancingPdf(params: {
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
 
-    renderHeader(doc, 'DOSSIER DE DEMANDE DE FINANCEMENT SIMULÉ', params.reference);
+    renderHeader(doc, 'DOSSIER DE DEMANDE DE FINANCEMENT', params.reference);
 
     const rows: Array<[string, string]> = [
       ['Référence du dossier', params.reference],
       ['Demandeur', `${params.clientName} (${params.clientCode})`],
       ['Montant souhaité', formatMoney(params.amountCents, params.currency)],
       ['Durée souhaitée', `${params.durationMonths} mois`],
-      ['Revenu mensuel déclaré (fictif)', formatMoney(params.monthlyIncomeCents, params.currency)],
+      ['Revenu mensuel déclaré', formatMoney(params.monthlyIncomeCents, params.currency)],
       ['Situation professionnelle', params.employmentInfo],
       ['Motif du financement', params.purpose],
       ['Statut du dossier', FINANCING_STATUS_LABELS[params.status as keyof typeof FINANCING_STATUS_LABELS] || params.status],

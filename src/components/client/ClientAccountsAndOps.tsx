@@ -69,7 +69,7 @@ export function AccountsView({
             Mes comptes bancaires
           </h2>
           <p className="text-sm text-[#64748B] dark:text-slate-400">
-            Consultez vos soldes, RIB et relevés dans un environnement de démonstration.
+            Consultez vos soldes, RIB et relevés depuis votre espace client.
           </p>
         </div>
         <button
@@ -116,7 +116,7 @@ export function AccountsView({
             >
               {CURRENCY_LIST.map((c) => (
                 <option key={c.code} value={c.code}>
-                  {c.code} — {c.name}
+                  {c.code} – {c.name}
                 </option>
               ))}
             </select>
@@ -516,7 +516,7 @@ export function TransfersView({
 
         {fxPreview && toAcc && (
           <div className="rounded-lg border border-slate-200 bg-[#F4F6F9] p-3.5 text-xs text-[#0B1F3A] dark:border-slate-700 dark:bg-[#142D4E] dark:text-slate-100">
-            Conversion indicative simulée (taux {fxPreview.rate}) : le compte destinataire sera crédité de{' '}
+            Conversion indicative (taux {fxPreview.rate}) : le compte destinataire sera crédité de{' '}
             <span className="font-mono-tabular font-bold">
               {formatMoney(fxPreview.convertedCents, toAcc.currency)}
             </span>

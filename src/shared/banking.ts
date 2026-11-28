@@ -1,5 +1,5 @@
 // ==============================================================================
-// ADOCREDIT BANK — Constantes, Devises, Pays et Types partagés (Simulation)
+// ADOCREDIT BANK — Constantes, Devises, Pays et Types partagés
 // ==============================================================================
 
 export type CurrencyCode = 'MUR' | 'EUR' | 'USD' | 'GBP' | 'CHF';
@@ -8,7 +8,7 @@ export interface CurrencyInfo {
   code: CurrencyCode;
   name: string;
   symbol: string;
-  rateToEur: number; // Taux indicatif simulé
+  rateToEur: number; // Taux de change indicatif
 }
 
 export const CURRENCIES: Record<CurrencyCode, CurrencyInfo> = {
@@ -20,7 +20,7 @@ export const CURRENCIES: Record<CurrencyCode, CurrencyInfo> = {
 };
 
 export const CURRENCY_LIST: CurrencyInfo[] = [
-  CURRENCIES.MUR, // Devise par défaut obligatoire
+  CURRENCIES.MUR, // Devise prioritaire (Roupie mauricienne)
   CURRENCIES.EUR,
   CURRENCIES.USD,
   CURRENCIES.GBP,
@@ -243,4 +243,4 @@ export function convertCents(amountCents: number, from: CurrencyCode, to: Curren
 }
 
 export const SIMULATION_LEGAL_NOTICE =
-  'DOCUMENT FICTIF — ENVIRONNEMENT DE SIMULATION — SANS VALEUR FINANCIÈRE OU OFFICIELLE';
+  'ADOCREDIT BANK — BANQUE NUMÉRIQUE — DOCUMENT ÉLECTRONIQUE';

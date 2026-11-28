@@ -71,7 +71,7 @@ export function buildInstitutionalEmailHtml(title: string, bodyParagraphs: strin
     <div style="max-width:580px;margin:0 auto;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;">
       <div style="background:#0B1F3A;padding:22px 28px;color:#FFFFFF;">
         <div style="font-size:18px;font-weight:700;letter-spacing:0.6px;">ADOCREDIT BANK</div>
-        <div style="font-size:12px;color:#CBD5E1;margin-top:4px;">Plateforme bancaire de simulation · Siège fictif en France</div>
+        <div style="font-size:12px;color:#CBD5E1;margin-top:4px;">Banque numérique · Paris, France</div>
       </div>
       <div style="padding:28px;">
         <h2 style="margin:0 0 16px;color:#0B1F3A;font-size:20px;">${escapeHtml(title)}</h2>
@@ -79,7 +79,7 @@ export function buildInstitutionalEmailHtml(title: string, bodyParagraphs: strin
         ${codeBlock}
         <hr style="border:none;border-top:1px solid #E2E8F0;margin:24px 0 16px;" />
         <p style="margin:0;color:#64748B;font-size:12px;line-height:1.5;">
-          Environnement de test et de démonstration ADOCREDIT BANK. Aucune opération financière réelle n'est effectuée.
+          ADOCREDIT BANK — Banque numérique. Ce message est généré automatiquement, merci de ne pas divulguer vos codes confidentiels.
         </p>
       </div>
     </div>

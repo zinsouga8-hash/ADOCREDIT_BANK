@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle2, Clock, Lock, MinusCircle, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock, Lock, MinusCircle, XCircle } from 'lucide-react';
 
 const STATUS_CONFIG: Record<string, { label: string; colorClass: string; icon: 'ok' | 'wait' | 'lock' | 'bad' | 'muted' }> = {
   active: { label: 'Actif', colorClass: 'text-[#0B1F3A] dark:text-slate-100', icon: 'ok' },
@@ -37,16 +37,5 @@ export function StatusText({ status, customLabel }: { status: string; customLabe
       {cfg.icon === 'muted' && <MinusCircle className="h-3.5 w-3.5 shrink-0" />}
       <span>{label}</span>
     </span>
-  );
-}
-
-export function SimulationNoticeBar() {
-  return (
-    <div className="flex items-center gap-2 border-b border-slate-200 bg-[#F4F6F9] px-4 py-2 text-xs text-[#142D4E] dark:border-slate-800 dark:bg-[#0B1F3A]/60 dark:text-slate-200">
-      <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[#0B1F3A] dark:text-slate-300" />
-      <span>
-        ADOCREDIT BANK — Plateforme de simulation bancaire (Siège fictif en France). Les soldes, cartes et opérations affichés n’ont aucune valeur financière réelle.
-      </span>
-    </div>
   );
 }

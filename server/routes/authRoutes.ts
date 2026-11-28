@@ -112,7 +112,7 @@ router.post('/register/request-email-otp', verifyCsrfHeader, otpLimiter, async (
     res.status(200).json({
       message: isSmtpConfigured
         ? 'Un code de vérification à 6 chiffres vient d’être envoyé à votre adresse e-mail.'
-        : 'Code de vérification généré (mode démonstration sans serveur SMTP configuré).',
+        : 'Code de vérification généré (aperçu local en attente de configuration SMTP).',
       email,
       smtpMode: emailRes.mode,
       ...(isSmtpConfigured ? {} : { previewOtp: otp }),
@@ -304,7 +304,7 @@ router.post('/register/complete', verifyCsrfHeader, authLimiter, async (req, res
       html: buildInstitutionalEmailHtml('Compte client ouvert avec succès', [
         `Bonjour ${user.firstName} ${user.lastName},`,
         `Votre adresse e-mail a été confirmée et votre espace personnel est désormais actif. Votre identifiant client unique est ${user.clientCode}.`,
-        'Votre compte courant principal a été crédité d’une dotation initiale de démonstration afin de vous permettre d’explorer l’ensemble des services de la plateforme.',
+        'Votre compte courant principal est désormais ouvert et prêt pour vos opérations bancaires quotidiennes.',
       ]),
     });
 

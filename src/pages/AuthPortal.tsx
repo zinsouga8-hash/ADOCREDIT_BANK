@@ -292,23 +292,24 @@ export function AuthPortal({
           <div className="space-y-6">
             <div className="inline-flex items-center gap-2 text-xs font-semibold tracking-wider text-[#142D4E] uppercase dark:text-slate-300">
               <Building2 className="h-4 w-4" />
-              <span>Siège fictif en France · Espace Client</span>
+              <span>ADOCREDIT BANK · Banque numérique</span>
             </div>
 
             <h1 className="font-display text-2xl font-bold leading-tight text-[#0B1F3A] sm:text-3xl dark:text-white">
-              Accédez à vos comptes, cartes et opérations bancaires simulées.
+              Accédez à vos comptes, cartes et opérations bancaires.
             </h1>
 
             <p className="text-sm leading-relaxed text-[#64748B] dark:text-slate-300">
               Ouvrez un compte client en quelques instants après confirmation de votre adresse e-mail
-              par code OTP, avec la roupie mauricienne (MUR) ou l’euro (EUR) comme devise principale.
+              par code OTP, avec la roupie mauricienne (MUR – Roupie mauricienne) ou l’euro (EUR)
+              comme devise principale.
             </p>
 
             {!hqImgError && (
               <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-700">
                 <img
                   src="/src/assets/images/adocredit_paris_hq_1795875847003.jpg"
-                  alt="Siège fictif ADOCREDIT BANK à Paris"
+                  alt="Siège ADOCREDIT BANK à Paris"
                   referrerPolicy="no-referrer"
                   onError={() => setHqImgError(true)}
                   className="h-48 w-full object-cover"
@@ -321,7 +322,7 @@ export function AuthPortal({
             <div className="flex items-start gap-2.5">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0B1F3A] dark:text-white" />
               <span>
-                Plateforme de démonstration technique sans agrément bancaire ni valeur financière réelle.
+                Siège administratif : 24 Avenue de l’Opéra, 75001 Paris, France.
               </span>
             </div>
             <div className="flex items-start gap-2.5">
@@ -393,7 +394,7 @@ export function AuthPortal({
                     Connexion à votre espace client
                   </h2>
                   <p className="mt-1 text-sm text-[#64748B] dark:text-slate-400">
-                    Consultez vos comptes, cartes bancaires et opérations simulées.
+                    Consultez vos comptes, cartes bancaires et opérations en ligne.
                   </p>
                 </div>
 
@@ -696,7 +697,7 @@ export function AuthPortal({
                         >
                           {CURRENCY_LIST.map((cur) => (
                             <option key={cur.code} value={cur.code}>
-                              {cur.code} ({cur.symbol}) — {cur.name}
+                              {cur.code} – {cur.name}
                             </option>
                           ))}
                         </select>

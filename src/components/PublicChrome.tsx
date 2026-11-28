@@ -37,7 +37,7 @@ export function PublicTopBar({ currentView, onNavigate }: PublicTopBarProps) {
               ADOCREDIT BANK
             </span>
             <span className="block text-[10px] font-medium tracking-wider text-[#64748B] uppercase dark:text-slate-300">
-              Banque Numérique · Simulation
+              Banque numérique
             </span>
           </span>
         </button>
@@ -142,12 +142,12 @@ export function PublicFooter({
                 ADOCREDIT BANK
               </div>
               <p className="text-xs leading-relaxed text-[#64748B] dark:text-slate-300">
-                Plateforme bancaire numérique internationale dédiée à la simulation, à l’expérimentation
-                technique et à la démonstration. Siège fictif établi à Paris, France.
+                Banque numérique internationale offrant une gestion centralisée des comptes
+                multidevises, cartes bancaires, virements et financements.
               </p>
               <div className="inline-flex items-center gap-2 text-[11px] font-medium text-[#142D4E] dark:text-slate-300">
                 <ShieldCheck className="h-4 w-4 shrink-0" />
-                <span>Environnement de simulation sans opération réelle</span>
+                <span>Paris, France · Accès sécurisé OTP &amp; PIN</span>
               </div>
             </div>
 
@@ -202,7 +202,7 @@ export function PublicFooter({
                 Assistance &amp; Contact
               </h3>
               <ul className="mt-4 space-y-2.5 text-xs text-[#64748B] dark:text-slate-300">
-                <li>Siège fictif : 24 Avenue de l’Opéra, 75001 Paris, France</li>
+                <li>Siège : 24 Avenue de l’Opéra, 75001 Paris, France</li>
                 <li>
                   <button
                     type="button"
@@ -259,8 +259,8 @@ export function PublicFooter({
                 <li className="flex items-start gap-1.5 pt-1 text-[11px] leading-relaxed">
                   <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0B1F3A] dark:text-slate-300" />
                   <span>
-                    ADOCREDIT BANK n’est pas un établissement financier agréé et n’effectue aucune
-                    transaction réelle.
+                    ADOCREDIT BANK est une plateforme de banque numérique technique et ne constitue
+                    pas un établissement de crédit agréé.
                   </span>
                 </li>
               </ul>
@@ -269,10 +269,9 @@ export function PublicFooter({
 
           <div className="mt-10 flex flex-col items-start justify-between gap-3 border-t border-slate-200 pt-6 text-xs text-[#64748B] sm:flex-row sm:items-center dark:border-slate-700 dark:text-slate-300">
             <span>
-              © {currentYear} ADOCREDIT BANK. Plateforme de démonstration bancaire — Aucune valeur
-              financière réelle.
+              © {currentYear} ADOCREDIT BANK. Banque numérique — Tous droits réservés.
             </span>
-            <span>Devises prises en charge : MUR (par défaut), EUR, USD, GBP, CHF</span>
+            <span>Devises prises en charge : MUR – Roupie mauricienne, EUR, USD, GBP, CHF</span>
           </div>
         </div>
       </footer>
@@ -299,22 +298,21 @@ export function PublicFooter({
             {legalModal === 'terms' ? (
               <div className="mt-4 space-y-3 text-sm leading-relaxed text-[#334155] dark:text-slate-300">
                 <p>
-                  <strong>1. Nature de la plateforme :</strong> ADOCREDIT BANK est une plateforme
-                  numérique de simulation et de démonstration technique dont le siège fictif est
-                  situé en France. Elle ne constitue ni une banque agréée, ni un prestataire de
+                  <strong>1. Nature du service :</strong> ADOCREDIT BANK est une plateforme de
+                  banque numérique basée à Paris, France. Elle est exploitée comme service applicatif
+                  technique et ne constitue pas un établissement de crédit agréé ni un prestataire de
                   services de paiement réglementé.
                 </p>
                 <p>
-                  <strong>2. Absence de valeur financière :</strong> Tous les soldes affichés (en
-                  roupie mauricienne MUR, euro EUR ou toute autre devise), les cartes émises, les
-                  virements et les dossiers de financement sont strictement fictifs et dépourvus de
-                  toute valeur monétaire réelle.
+                  <strong>2. Devises et opérations :</strong> Les comptes peuvent être ouverts en
+                  roupie mauricienne (MUR – Roupie mauricienne), euro (EUR), dollar américain (USD),
+                  livre sterling (GBP) et franc suisse (CHF), avec suivi des soldes, cartes et
+                  virements au sein de la plateforme.
                 </p>
                 <p>
-                  <strong>3. Accès et utilisation :</strong> L’ouverture d’un espace client
-                  nécessite la validation préalable de votre adresse e-mail par code à usage unique
-                  (OTP). Les justificatifs et relevés PDF générés portent obligatoirement une mention
-                  d’identification de simulation.
+                  <strong>3. Accès et sécurité :</strong> L’ouverture d’un espace client nécessite
+                  la validation préalable de votre adresse e-mail par code à usage unique (OTP), la
+                  définition d’un mot de passe et d’un code PIN personnel à 6 chiffres.
                 </p>
               </div>
             ) : (
@@ -322,19 +320,18 @@ export function PublicFooter({
                 <p>
                   <strong>1. Données collectées :</strong> Les informations saisies lors de
                   l’ouverture de compte (nom, prénom, adresse e-mail vérifiée par OTP, téléphone,
-                  pays de résidence, devise préférée) servent exclusivement au fonctionnement de la
-                  simulation.
+                  pays de résidence, devise du compte) servent exclusivement au fonctionnement de
+                  votre espace client ADOCREDIT BANK.
                 </p>
                 <p>
-                  <strong>2. Sécurité des accès :</strong> Les mots de passe sont chiffrés par
-                  hachage cryptographique salé (scrypt) et ne sont jamais conservés en clair ni
-                  accessibles en lecture. Les jetons de session sont protégés en mémoire et par
-                  vérification CSRF.
+                  <strong>2. Sécurité des accès :</strong> Les mots de passe et codes PIN sont
+                  chiffrés par hachage cryptographique salé (scrypt) et ne sont jamais conservés en
+                  clair. Les jetons de session sont protégés par vérification CSRF.
                 </p>
                 <p>
-                  <strong>3. Contact :</strong> Pour toute question relative à vos données dans cet
-                  environnement de démonstration, utilisez le module Assistance de votre espace
-                  client{supportEmail ? ` ou écrivez à ${supportEmail}` : ''}.
+                  <strong>3. Contact :</strong> Pour toute question relative à vos données
+                  personnelles, utilisez le module Assistance de votre espace client
+                  {supportEmail ? ` ou écrivez à ${supportEmail}` : ''}.
                 </p>
               </div>
             )}

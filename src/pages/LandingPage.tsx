@@ -42,18 +42,18 @@ export function LandingPage({
           <div className="space-y-6 lg:col-span-6">
             <div className="inline-flex items-center gap-2 border-l-2 border-[#0B1F3A] pl-3 text-xs font-semibold tracking-wider text-[#142D4E] uppercase dark:border-white dark:text-slate-300">
               <Building2 className="h-4 w-4" />
-              <span>Siège fictif en France · Plateforme bancaire de simulation</span>
+              <span>Banque numérique · Paris, France</span>
             </div>
 
             <h1 className="font-display text-4xl font-bold leading-tight tracking-tight text-[#0B1F3A] sm:text-5xl dark:text-white">
-              Une banque numérique institutionnelle conçue pour vos démonstrations.
+              Une banque numérique institutionnelle, claire et sécurisée.
             </h1>
 
             <p className="max-w-xl text-base leading-relaxed text-[#64748B] dark:text-slate-300">
               ADOCREDIT BANK propose une expérience bancaire en ligne complète et rigoureuse :
-              comptes courants et d’épargne multidevises (Roupie mauricienne MUR par défaut, Euro EUR,
+              comptes courants et d’épargne multidevises (MUR – Roupie mauricienne, EUR – Euro,
               USD, GBP, CHF), cartes bancaires, virements, gestion des bénéficiaires et demandes de
-              financement dans un environnement de simulation sécurisé.
+              financement dans une interface sécurisée.
             </p>
 
             <div className="flex flex-wrap items-center gap-3.5 pt-2">
@@ -80,7 +80,7 @@ export function LandingPage({
                   5 Devises
                 </div>
                 <div className="mt-0.5 text-[#64748B] dark:text-slate-400">
-                  MUR par défaut, EUR, USD, GBP, CHF
+                  MUR – Roupie mauricienne, EUR, USD, GBP, CHF
                 </div>
               </div>
               <div>
@@ -117,7 +117,7 @@ export function LandingPage({
                   <Landmark className="h-12 w-12 text-white/80" />
                   <div className="mt-4 font-display text-2xl font-bold">ADOCREDIT BANK</div>
                   <p className="mt-2 max-w-sm text-sm text-slate-300">
-                    Banque numérique internationale de simulation — Siège fictif à Paris, France.
+                    Banque numérique internationale — 24 Avenue de l’Opéra, Paris, France.
                   </p>
                 </div>
               )}
@@ -125,10 +125,10 @@ export function LandingPage({
               <div className="border-t border-slate-200 bg-white px-6 py-4 dark:border-slate-800 dark:bg-[#0B1F3A]">
                 <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
                   <span className="font-semibold text-[#0B1F3A] dark:text-white">
-                    Plateforme de simulation bancaire intégrale
+                    ADOCREDIT BANK — Banque numérique
                   </span>
                   <span className="text-[#64748B] dark:text-slate-300">
-                    Aucune valeur financière réelle
+                    Comptes, cartes et opérations multidevises
                   </span>
                 </div>
               </div>
@@ -142,14 +142,14 @@ export function LandingPage({
         <div className="mx-auto max-w-7xl px-6">
           <div className="max-w-2xl">
             <div className="text-xs font-bold tracking-wider text-[#142D4E] uppercase dark:text-slate-300">
-              Services bancaires simulés
+              Services bancaires
             </div>
             <h2 className="mt-2 font-display text-3xl font-bold text-[#0B1F3A] dark:text-white">
               L’ensemble des fonctionnalités d’une banque en ligne moderne
             </h2>
             <p className="mt-3 text-sm leading-relaxed text-[#64748B] dark:text-slate-300">
-              Chaque module reproduit fidèlement les parcours bancaires professionnels tout en
-              conservant un environnement isolé et dédié aux simulations.
+              Chaque module réunit les opérations essentielles d’une banque numérique structurée,
+              avec suivi comptable transparent et contrôle d’accès renforcé.
             </p>
           </div>
 
@@ -171,7 +171,7 @@ export function LandingPage({
                 Cartes bancaires
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-[#64748B] dark:text-slate-300">
-                Émission de cartes virtuelles, de débit, prépayées et Premium de démonstration avec
+                Émission de cartes virtuelles, de débit, prépayées et Premium avec
                 blocage instantané, gestion des plafonds et remplacement.
               </p>
             </div>
@@ -210,11 +210,11 @@ export function LandingPage({
                 Conception &amp; précision
               </div>
               <h2 className="font-display text-3xl font-bold text-[#0B1F3A] dark:text-white">
-                Pourquoi utiliser ADOCREDIT BANK pour vos démonstrations ?
+                L’exigence bancaire au service de votre gestion financière
               </h2>
               <p className="text-sm leading-relaxed text-[#64748B] dark:text-slate-300">
-                Pensée pour les équipes produit, développeurs, formateurs et démonstrateurs, la
-                plateforme associe rigueur comptable simulée et interface épurée blanc et bleu marine.
+                Conçue selon les standards des institutions financières modernes, ADOCREDIT BANK
+                associe rigueur comptable et interface épurée blanc et bleu marine.
               </p>
               <div className="pt-2">
                 <button
@@ -232,15 +232,15 @@ export function LandingPage({
               {[
                 {
                   title: 'Île Maurice & International',
-                  desc: 'La roupie mauricienne (MUR) est proposée par défaut avec prise en charge native de l’euro (EUR), du dollar, de la livre et du franc suisse.',
+                  desc: 'La roupie mauricienne (MUR – Roupie mauricienne) est proposée en tête de liste avec prise en charge native de l’euro (EUR), du dollar américain (USD), de la livre sterling (GBP) et du franc suisse (CHF).',
                 },
                 {
                   title: 'Écritures comptables atomiques',
-                  desc: 'Chaque dépôt, retrait, virement ou paiement marchand génère une référence unique et actualise immédiatement les soldes simulés.',
+                  desc: 'Chaque dépôt, retrait, virement ou paiement par carte génère une référence unique et actualise immédiatement vos soldes disponibles et comptables.',
                 },
                 {
                   title: 'Documents PDF instantanés',
-                  desc: 'Éditez des relevés bancaires mensuels, reçus d’opérations et synthèses de financement comportant les mentions de simulation obligatoires.',
+                  desc: 'Éditez à tout moment vos relevés bancaires mensuels, justificatifs d’opérations et synthèses de financement horodatés.',
                 },
                 {
                   title: 'Interface claire & responsive',
@@ -293,8 +293,8 @@ export function LandingPage({
               Contrôle d’accès strict et protection cryptographique
             </h2>
             <p className="text-sm leading-relaxed text-[#64748B] dark:text-slate-300">
-              Bien qu’ADOCREDIT BANK soit un environnement de simulation, l’architecture applique les
-              bonnes pratiques de sécurité applicative à chaque étape du cycle de vie utilisateur.
+              L’architecture d’ADOCREDIT BANK applique les meilleures pratiques de sécurité
+              applicative à chaque étape du parcours client et de l’administration.
             </p>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -333,26 +333,24 @@ export function LandingPage({
               <span>Cadre institutionnel &amp; mentions de transparence</span>
             </div>
             <h2 className="mt-3 font-display text-2xl font-bold text-[#0B1F3A] sm:text-3xl dark:text-white">
-              Une plateforme de démonstration clairement identifiée
+              Gouvernance institutionnelle et transparence
             </h2>
             <div className="mt-5 space-y-4 text-sm leading-relaxed text-[#334155] dark:text-slate-300">
               <p>
-                <strong>Siège fictif en France :</strong> ADOCREDIT BANK est conçue comme une banque
-                numérique internationale fictive dont le siège administratif de démonstration est
-                situé à Paris, France.
+                <strong>Implantation à Paris :</strong> ADOCREDIT BANK est structurée comme une
+                banque numérique internationale dont le siège administratif est situé au 24 Avenue
+                de l’Opéra, 75001 Paris, France.
               </p>
               <p>
-                <strong>Absence d’agrément bancaire :</strong> ADOCREDIT BANK n’est pas un
-                établissement de crédit agréé, ni un prestataire de services de paiement ou de
-                monnaie électronique. Elle ne revendique aucune autorisation auprès d’une autorité de
-                régulation financière et n’affiche aucun faux numéro d’enregistrement ou partenariat
-                commercial inventé.
+                <strong>Statut réglementaire :</strong> ADOCREDIT BANK est exploitée en tant que
+                plateforme de banque numérique technique et ne constitue pas un établissement de
+                crédit agréé ni un prestataire de services de paiement réglementé. Elle n’affiche
+                aucune fausse accréditation ni numéro d’enregistrement bancaire officiel.
               </p>
               <p>
-                <strong>Opérations exclusivement fictives :</strong> Aucun dépôt d’argent réel,
-                virement interbancaire réel, paiement sur réseau carte réel ou engagement de crédit
-                n’est effectué sur cette plateforme. Tous les relevés, IBAN fictifs et justificatifs
-                comportent explicitement cette identification.
+                <strong>Traçabilité et confidentialité :</strong> Chaque ouverture de compte,
+                opération ou édition de relevé PDF est horodatée, journalisée et soumise à un
+                contrôle d’accès par mot de passe chiffré, code PIN à 6 chiffres et vérification OTP.
               </p>
             </div>
           </div>
@@ -368,7 +366,7 @@ export function LandingPage({
               <span>Assistance clientèle</span>
             </div>
             <h2 className="font-display text-2xl font-bold text-[#0B1F3A] dark:text-white">
-              Besoin d’accompagnement dans votre espace de simulation ?
+              Besoin d’accompagnement dans votre espace client ?
             </h2>
             <p className="text-sm text-[#64748B] dark:text-slate-300">
               Connectez-vous à votre espace client pour ouvrir un ticket d’assistance directement

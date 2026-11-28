@@ -31,7 +31,7 @@ export function CardsView({
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState('');
 
-  // Simulated Merchant Payment form
+  // Merchant Payment form
   const activeCards = cards.filter((c) => c.status === 'active');
   const [payCardId, setPayCardId] = useState(activeCards[0]?.id || '');
   const [merchantName, setMerchantName] = useState('Boutique Port-Louis');
@@ -84,7 +84,7 @@ export function CardsView({
         }
       );
       await onRefresh();
-      setFeedback(`Paiement marchand simulé validé (${res.transaction.reference}).`);
+      setFeedback(`Paiement par carte validé (${res.transaction.reference}).`);
     } catch (err: any) {
       setFeedback(err.message);
     } finally {
@@ -100,7 +100,7 @@ export function CardsView({
             Cartes bancaires
           </h2>
           <p className="text-sm text-[#64748B] dark:text-slate-400">
-            Commandez et pilotez vos cartes de démonstration (plafonds, blocage et remplacement).
+            Commandez et pilotez vos cartes bancaires (plafonds, blocage et remplacement).
           </p>
         </div>
         <button
@@ -168,10 +168,10 @@ export function CardsView({
         <div className="rounded-lg border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-[#0B1F3A]/40">
           <CreditCard className="mx-auto h-8 w-8 text-[#64748B]" />
           <p className="mt-3 text-sm font-medium text-[#0B1F3A] dark:text-white">
-            Aucune carte simulée associée à votre espace.
+            Aucune carte bancaire associée à votre espace.
           </p>
           <p className="mt-1 text-xs text-[#64748B]">
-            Demandez une carte virtuelle instantanée ou une carte de démonstration.
+            Commandez une carte virtuelle instantanée ou une carte physique.
           </p>
         </div>
       ) : (
@@ -196,13 +196,13 @@ export function CardsView({
 
                 <div className="grid grid-cols-2 gap-3 border-y border-slate-100 py-3 text-xs dark:border-slate-800">
                   <div>
-                    <div className="text-[#64748B]">Plafond journalier simulé</div>
+                    <div className="text-[#64748B]">Plafond journalier</div>
                     <div className="mt-0.5 font-mono-tabular font-semibold text-[#0B1F3A] dark:text-white">
                       {formatMoney(card.dailyLimitCents, cur)}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[#64748B]">Plafond mensuel simulé</div>
+                    <div className="text-[#64748B]">Plafond mensuel</div>
                     <div className="mt-0.5 font-mono-tabular font-semibold text-[#0B1F3A] dark:text-white">
                       {formatMoney(card.monthlyLimitCents, cur)}
                     </div>
@@ -468,13 +468,13 @@ export function BeneficiariesView({
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div>
-            <label className="mb-1 block text-xs font-semibold">IBAN / Référence fictive</label>
+            <label className="mb-1 block text-xs font-semibold">IBAN / Référence du compte</label>
             <input
               type="text"
               required
               value={accountRefSim}
               onChange={(e) => setAccountRefSim(e.target.value)}
-              placeholder="MU00SIM123456789"
+              placeholder="MU00ADOC123456789"
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-tabular text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
             />
           </div>
@@ -487,7 +487,7 @@ export function BeneficiariesView({
             >
               {CURRENCY_LIST.map((c) => (
                 <option key={c.code} value={c.code}>
-                  {c.code}
+                  {c.code} – {c.name}
                 </option>
               ))}
             </select>
