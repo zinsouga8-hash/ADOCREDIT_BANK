@@ -1,0 +1,868 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { CURRENCIES, CurrencyCode } from '../../src/shared/banking.ts';
+import { isSmtpConfigured } from '../config/env.ts';
+import { bankStore } from '../db/store.ts';
+import { AuthRequest, requireAuth, sanitizeUser } from '../middleware/auth.ts';
+import { createRateLimiter, getClientMeta, verifyCsrfHeader } from '../middleware/security.ts';
+import { buildInstitutionalEmailHtml, sendBankEmail } from '../services/emailService.ts';
+import {
+  generateCsrfToken,
+  generateNumericOtp,
+  generateRef,
+  generateSessionToken,
+  generateSimAccountNumber,
+  generateSimIban,
+  hashPassword,
+  hashToken,
+  signEmailVerificationToken,
+  verifyEmailVerificationToken,
+  verifyPassword,
+} from '../utils/crypto.ts';
+
+const router = Router();
+
+const authLimiter = createRateLimiter({
+  keyPrefix: 'auth',
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 30,
+  message: 'Trop de tentatives d’authentification. Veuillez patienter quelques minutes.',
+});
+
+const otpLimiter = createRateLimiter({
+  keyPrefix: 'otp',
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 25,
+  message: 'Trop de requêtes OTP. Veuillez patienter avant de réessayer.',
+});
+
+// -----------------------------------------------------------------------------
+// 1. PRE-REGISTRATION EMAIL OTP FLOW
+// -----------------------------------------------------------------------------
+const requestPreOtpSchema = z.object({
+  email: z.string().trim().email('Adresse e-mail invalide').max(200),
+});
+
+router.post('/register/request-email-otp', verifyCsrfHeader, otpLimiter, async (req, res) => {
+  try {
+    const settings = await bankStore.getSystemSettings();
+    if (!settings.allowNewRegistrations) {
+      return res.status(403).json({ error: 'Les nouvelles inscriptions sont temporairement suspendues.' });
+    }
+
+    const parsed = requestPreOtpSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Adresse e-mail invalide.' });
+    }
+    const email = parsed.data.email.toLowerCase();
+    const meta = getClientMeta(req);
+
+    const existing = await bankStore.getUserByEmail(email);
+    if (existing) {
+      return res.status(409).json({ error: 'Un compte existe déjà avec cette adresse e-mail.' });
+    }
+
+    const latest = await bankStore.getLatestOtpByEmail(email, 'email_verification');
+    if (latest) {
+      const elapsedSec = (Date.now() - new Date(latest.createdAt).getTime()) / 1000;
+      if (elapsedSec < 30) {
+        return res.status(429).json({
+          error: `Veuillez patienter ${Math.ceil(30 - elapsedSec)} secondes avant de demander un nouveau code.`,
+        });
+      }
+    }
+
+    const otp = generateNumericOtp(6);
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    await bankStore.createOtpCode({
+      userId: null,
+      email,
+      purpose: 'email_verification',
+      codeHash: hashToken(otp),
+      expiresAt,
+      maxAttempts: 5,
+    });
+
+    const emailRes = await sendBankEmail({
+      to: email,
+      subject: 'ADOCREDIT BANK — Code de vérification de votre adresse e-mail',
+      text: `Bonjour, votre code OTP de vérification ADOCREDIT BANK est : ${otp} (valide 10 minutes).`,
+      html: buildInstitutionalEmailHtml(
+        'Vérification de votre adresse e-mail',
+        [
+          'Bonjour,',
+          'Vous avez initié une demande d’ouverture de compte client auprès d’ADOCREDIT BANK.',
+          'Veuillez saisir le code à usage unique ci-dessous (valide 10 minutes) pour confirmer votre adresse e-mail et accéder au formulaire d’inscription :',
+        ],
+        otp
+      ),
+    });
+
+    await bankStore.recordAuditLog({
+      actorUserId: null,
+      actorEmail: email,
+      action: 'user.register_request_otp',
+      operationType: 'auth',
+      outcome: 'success',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      detailsJson: { smtpMode: emailRes.mode },
+    });
+
+    res.status(200).json({
+      message: isSmtpConfigured
+        ? 'Un code de vérification à 6 chiffres vient d’être envoyé à votre adresse e-mail.'
+        : 'Code de vérification généré (mode démonstration sans serveur SMTP configuré).',
+      email,
+      smtpMode: emailRes.mode,
+      ...(isSmtpConfigured ? {} : { previewOtp: otp }),
+    });
+  } catch (err) {
+    console.error('[AUTH-PRE-OTP-ERROR]', err);
+    res.status(500).json({ error: 'Impossible d’envoyer le code de vérification.' });
+  }
+});
+
+const verifyOtpSchema = z.object({
+  email: z.string().trim().email(),
+  otp: z.string().trim().regex(/^\d{6}$/, 'Le code OTP doit contenir 6 chiffres.'),
+});
+
+router.post('/register/verify-email-otp', verifyCsrfHeader, otpLimiter, async (req, res) => {
+  try {
+    const parsed = verifyOtpSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Code OTP invalide.' });
+    }
+    const email = parsed.data.email.toLowerCase();
+    const { otp } = parsed.data;
+    const meta = getClientMeta(req);
+
+    const existing = await bankStore.getUserByEmail(email);
+    if (existing) {
+      return res.status(409).json({ error: 'Un compte existe déjà avec cette adresse e-mail.' });
+    }
+
+    const record = await bankStore.getLatestOtpByEmail(email, 'email_verification');
+    if (!record) {
+      return res.status(400).json({ error: 'Aucun code OTP actif pour cette adresse. Veuillez en demander un nouveau.' });
+    }
+    if (new Date(record.expiresAt).getTime() <= Date.now()) {
+      await bankStore.consumeOtp(record.id);
+      return res.status(400).json({ error: 'Ce code OTP a expiré. Veuillez en demander un nouveau.' });
+    }
+    if (record.attempts >= record.maxAttempts) {
+      await bankStore.consumeOtp(record.id);
+      return res.status(429).json({ error: 'Nombre maximal de tentatives atteint. Demandez un nouveau code.' });
+    }
+
+    if (hashToken(otp) !== record.codeHash) {
+      const attempts = await bankStore.incrementOtpAttempts(record.id);
+      const remaining = Math.max(0, record.maxAttempts - attempts);
+      if (remaining === 0) {
+        await bankStore.consumeOtp(record.id);
+      }
+      await bankStore.recordAuditLog({
+        actorUserId: null,
+        actorEmail: email,
+        action: 'user.register_verify_otp',
+        operationType: 'auth',
+        outcome: 'denied',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        detailsJson: { remainingAttempts: remaining },
+      });
+      return res.status(400).json({
+        error: `Code OTP incorrect. Tentatives restantes : ${remaining}.`,
+      });
+    }
+
+    await bankStore.consumeOtp(record.id);
+    const verificationToken = signEmailVerificationToken(email);
+
+    await bankStore.recordAuditLog({
+      actorUserId: null,
+      actorEmail: email,
+      action: 'user.register_verify_otp',
+      operationType: 'auth',
+      outcome: 'success',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      detailsJson: {},
+    });
+
+    res.json({
+      message: 'Adresse e-mail confirmée avec succès. Vous pouvez compléter votre dossier.',
+      email,
+      verificationToken,
+    });
+  } catch (err) {
+    console.error('[AUTH-VERIFY-PRE-OTP-ERROR]', err);
+    res.status(500).json({ error: 'Erreur lors de la vérification du code OTP.' });
+  }
+});
+
+const completeRegistrationSchema = z.object({
+  email: z.string().trim().email('Adresse e-mail invalide').max(200),
+  verificationToken: z.string().min(10, 'Validation e-mail requise'),
+  firstName: z.string().trim().min(2, 'Prénom requis').max(80),
+  lastName: z.string().trim().min(2, 'Nom requis').max(80),
+  phone: z.string().trim().min(6, 'Numéro de téléphone requis').max(35),
+  birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date de naissance invalide (AAAA-MM-JJ)'),
+  country: z.string().trim().min(2, 'Pays requis').max(80),
+  address: z.string().trim().min(4, 'Adresse requise').max(240),
+  password: z
+    .string()
+    .min(8, 'Le mot de passe doit contenir au moins 8 caractères')
+    .max(128),
+  pin: z.string().trim().regex(/^\d{6}$/, 'Le code PIN doit contenir exactement 6 chiffres'),
+  preferredCurrency: z.enum(['MUR', 'EUR', 'USD', 'GBP', 'CHF']).default('MUR'),
+});
+
+router.post('/register/complete', verifyCsrfHeader, authLimiter, async (req, res) => {
+  try {
+    const settings = await bankStore.getSystemSettings();
+    if (!settings.allowNewRegistrations) {
+      return res.status(403).json({ error: 'Les nouvelles inscriptions sont temporairement suspendues.' });
+    }
+
+    const parsed = completeRegistrationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Données invalides.' });
+    }
+    const data = parsed.data;
+    const email = data.email.toLowerCase();
+    const meta = getClientMeta(req);
+
+    if (!verifyEmailVerificationToken(data.verificationToken, email)) {
+      return res.status(403).json({
+        error: 'La vérification de votre adresse e-mail a expiré. Veuillez valider un nouveau code OTP.',
+      });
+    }
+
+    const existing = await bankStore.getUserByEmail(email);
+    if (existing) {
+      return res.status(409).json({ error: 'Un compte existe déjà avec cette adresse e-mail.' });
+    }
+
+    const passwordHash = await hashPassword(data.password);
+    const pinHash = await hashPassword(data.pin);
+    const clientCode = generateRef('CLI');
+    const user = await bankStore.createUser({
+      clientCode,
+      firstName: data.firstName,
+      lastName: data.lastName,
+      email,
+      phone: data.phone,
+      birthDate: data.birthDate,
+      country: data.country,
+      address: data.address,
+      passwordHash,
+      pinHash,
+      preferredCurrency: data.preferredCurrency as CurrencyCode,
+      emailVerified: true,
+      status: 'active',
+      roles: ['client'],
+    });
+
+    const currency = user.preferredCurrency || 'MUR';
+    const account = await bankStore.createAccount({
+      userId: user.id,
+      accountNumber: generateSimAccountNumber(),
+      ibanSim: generateSimIban(user.country),
+      accountType: 'checking',
+      currency,
+      label: `Compte courant principal (${currency})`,
+      initialBalanceCents: 0,
+    });
+
+    // Credit initial simulation welcome balance (~500 EUR equiv) via atomic transaction ledger
+    const rateToEur = CURRENCIES[currency]?.rateToEur ?? 1;
+    const welcomeCents = Math.round((500 / rateToEur) * 100);
+    await bankStore.executeAtomicTransaction({
+      reference: generateRef('TRX'),
+      userId: user.id,
+      toAccountId: account.id,
+      operationType: 'deposit',
+      amountCents: welcomeCents,
+      currency,
+      description: 'Dotation initiale d’ouverture de compte',
+    });
+
+    await bankStore.createNotification({
+      userId: user.id,
+      category: 'account',
+      title: 'Bienvenue chez ADOCREDIT BANK',
+      message: `Votre espace client (${user.clientCode}) et votre compte courant ${currency} ont été ouverts.`,
+      emailSent: isSmtpConfigured,
+    });
+
+    await sendBankEmail({
+      to: user.email,
+      subject: 'ADOCREDIT BANK — Bienvenue dans votre espace client',
+      text: `Bonjour ${user.firstName}, votre compte ADOCREDIT BANK (${user.clientCode}) est ouvert et actif.`,
+      html: buildInstitutionalEmailHtml('Compte client ouvert avec succès', [
+        `Bonjour ${user.firstName} ${user.lastName},`,
+        `Votre adresse e-mail a été confirmée et votre espace personnel est désormais actif. Votre identifiant client unique est ${user.clientCode}.`,
+        'Votre compte courant principal a été crédité d’une dotation initiale de démonstration afin de vous permettre d’explorer l’ensemble des services de la plateforme.',
+      ]),
+    });
+
+    const rawToken = generateSessionToken();
+    const csrfToken = generateCsrfToken();
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    await bankStore.createSession({
+      userId: user.id,
+      tokenHash: hashToken(rawToken),
+      csrfToken,
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      expiresAt,
+    });
+
+    await bankStore.recordAuditLog({
+      actorUserId: user.id,
+      actorEmail: user.email,
+      action: 'user.register_complete',
+      operationType: 'auth',
+      outcome: 'success',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      detailsJson: { country: user.country, preferredCurrency: user.preferredCurrency },
+    });
+
+    res.status(201).json({
+      message: 'Votre espace client ADOCREDIT BANK est désormais ouvert.',
+      token: rawToken,
+      csrfToken,
+      user: sanitizeUser(user),
+    });
+  } catch (err: any) {
+    console.error('[AUTH-REGISTER-COMPLETE-ERROR]', err);
+    if (err?.message === 'EMAIL_EXISTS') {
+      return res.status(409).json({ error: 'Un compte existe déjà avec cette adresse e-mail.' });
+    }
+    res.status(500).json({ error: 'Erreur lors de la finalisation de l’ouverture de compte.' });
+  }
+});
+
+// Legacy post-verify-otp for any existing pending accounts
+router.post('/verify-otp', verifyCsrfHeader, otpLimiter, async (req, res) => {
+  try {
+    const parsed = verifyOtpSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Code invalide.' });
+    }
+    const { email, otp } = parsed.data;
+    const meta = getClientMeta(req);
+    const user = await bankStore.getUserByEmail(email);
+    if (!user) {
+      return res.status(404).json({ error: 'Compte introuvable.' });
+    }
+    if (user.emailVerified && user.status === 'active') {
+      return res.status(400).json({ error: 'Adresse e-mail déjà vérifiée. Veuillez vous connecter.' });
+    }
+
+    const record = await bankStore.getLatestOtp(user.id, 'email_verification');
+    if (!record || new Date(record.expiresAt).getTime() <= Date.now() || record.attempts >= record.maxAttempts) {
+      return res.status(400).json({ error: 'Code OTP expiré ou invalide. Demandez un nouveau code.' });
+    }
+    if (hashToken(otp) !== record.codeHash) {
+      const attempts = await bankStore.incrementOtpAttempts(record.id);
+      return res.status(400).json({
+        error: `Code OTP incorrect. Tentatives restantes : ${Math.max(0, record.maxAttempts - attempts)}.`,
+      });
+    }
+
+    await bankStore.consumeOtp(record.id);
+    const activatedUser = await bankStore.updateUser(user.id, {
+      emailVerified: true,
+      status: 'active',
+    });
+
+    const rawToken = generateSessionToken();
+    const csrfToken = generateCsrfToken();
+    await bankStore.createSession({
+      userId: user.id,
+      tokenHash: hashToken(rawToken),
+      csrfToken,
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+    });
+
+    res.json({
+      message: 'Adresse e-mail confirmée et compte activé.',
+      token: rawToken,
+      csrfToken,
+      user: sanitizeUser(activatedUser || user),
+    });
+  } catch (err) {
+    console.error('[AUTH-VERIFY-OTP-ERROR]', err);
+    res.status(500).json({ error: 'Erreur lors de la vérification du code OTP.' });
+  }
+});
+
+router.post('/resend-otp', verifyCsrfHeader, otpLimiter, async (req, res) => {
+  try {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const purpose = req.body?.purpose === 'password_reset' ? 'password_reset' : 'email_verification';
+    if (!email) return res.status(400).json({ error: 'Adresse e-mail requise.' });
+
+    const user = await bankStore.getUserByEmail(email);
+    if (!user) {
+      return res.status(404).json({ error: 'Aucun compte trouvé pour cette adresse e-mail.' });
+    }
+
+    const latest = await bankStore.getLatestOtp(user.id, purpose);
+    if (latest) {
+      const elapsedSec = (Date.now() - new Date(latest.createdAt).getTime()) / 1000;
+      if (elapsedSec < 45) {
+        return res.status(429).json({
+          error: `Veuillez patienter ${Math.ceil(45 - elapsedSec)} secondes avant de renvoyer un code.`,
+        });
+      }
+    }
+
+    const otp = generateNumericOtp(6);
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    await bankStore.createOtpCode({
+      userId: user.id,
+      email: user.email,
+      purpose,
+      codeHash: hashToken(otp),
+      expiresAt,
+      maxAttempts: 5,
+    });
+
+    await sendBankEmail({
+      to: user.email,
+      subject: 'ADOCREDIT BANK — Nouveau code OTP de vérification',
+      text: `Votre nouveau code OTP ADOCREDIT BANK est : ${otp} (valide 10 minutes).`,
+      html: buildInstitutionalEmailHtml(
+        'Nouveau code de vérification',
+        [
+          `Bonjour ${user.firstName},`,
+          'Voici votre nouveau code OTP à usage unique (valide 10 minutes) :',
+        ],
+        otp
+      ),
+    });
+
+    res.json({
+      message: 'Un nouveau code OTP a été généré.',
+      ...(isSmtpConfigured ? {} : { previewOtp: otp }),
+    });
+  } catch (err) {
+    console.error('[AUTH-RESEND-OTP-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de renvoyer le code OTP.' });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// 2. CLIENT LOGIN (SEPARATE FROM HIDDEN /admin ROUTE)
+// -----------------------------------------------------------------------------
+const loginSchema = z.object({
+  email: z.string().trim().min(3),
+  password: z.string().min(1),
+  pin: z.string().trim().regex(/^\d{6}$/, 'Le code PIN à 6 chiffres est requis.'),
+});
+
+router.post('/login', verifyCsrfHeader, authLimiter, async (req, res) => {
+  try {
+    const parsed = loginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Identifiants ou code PIN invalides.' });
+    }
+    const { email, password, pin } = parsed.data;
+    const meta = getClientMeta(req);
+    const user = await bankStore.getUserByEmailOrCode(email);
+
+    // Public client login only authenticates client accounts (admin must use dedicated /admin route)
+    if (!user || !user.roles.includes('client')) {
+      await bankStore.recordAuditLog({
+        actorUserId: null,
+        actorEmail: email.toLowerCase(),
+        action: 'user.login',
+        operationType: 'auth',
+        outcome: 'denied',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        detailsJson: { reason: 'unknown_or_non_client' },
+      });
+      return res.status(401).json({ error: 'Identifiant, mot de passe ou code PIN incorrect.' });
+    }
+
+    if (user.lockedUntil && new Date(user.lockedUntil).getTime() > Date.now()) {
+      return res.status(423).json({
+        error: 'Compte temporairement verrouillé suite à plusieurs échecs. Réessayez dans quelques minutes.',
+      });
+    }
+
+    if (user.status === 'suspended' || user.status === 'disabled') {
+      return res.status(403).json({ error: 'Ce compte est suspendu ou désactivé.' });
+    }
+
+    const [validPassword, validPin] = await Promise.all([
+      verifyPassword(password, user.passwordHash),
+      user.pinHash ? verifyPassword(pin, user.pinHash) : Promise.resolve(false),
+    ]);
+    if (!validPassword || !validPin) {
+      const nextAttempts = user.failedLoginAttempts + 1;
+      const lockedUntil =
+        nextAttempts >= 5 ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : null;
+      await bankStore.updateUser(user.id, {
+        failedLoginAttempts: nextAttempts,
+        lockedUntil,
+      });
+      await bankStore.recordAuditLog({
+        actorUserId: user.id,
+        actorEmail: user.email,
+        action: 'user.login',
+        operationType: 'auth',
+        outcome: 'denied',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        detailsJson: { failedAttempts: nextAttempts },
+      });
+      return res.status(401).json({
+        error: lockedUntil
+          ? 'Trop de tentatives échouées. Compte verrouillé pendant 15 minutes.'
+          : 'Identifiant, mot de passe ou code PIN incorrect.',
+      });
+    }
+
+    await bankStore.updateUser(user.id, {
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+    });
+
+    if (!user.emailVerified || user.status === 'pending_verification') {
+      const otp = generateNumericOtp(6);
+      await bankStore.createOtpCode({
+        userId: user.id,
+        email: user.email,
+        purpose: 'email_verification',
+        codeHash: hashToken(otp),
+        expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      });
+      await sendBankEmail({
+        to: user.email,
+        subject: 'ADOCREDIT BANK — Code OTP de vérification requis',
+        text: `Votre code OTP ADOCREDIT BANK est : ${otp}`,
+        html: buildInstitutionalEmailHtml('Vérification e-mail requise', [
+          `Bonjour ${user.firstName}, veuillez valider votre adresse e-mail avec ce code OTP :`,
+        ], otp),
+      });
+      return res.status(403).json({
+        error: 'Votre adresse e-mail doit être vérifiée avant la connexion.',
+        requiresOtpVerification: true,
+        email: user.email,
+        ...(isSmtpConfigured ? {} : { previewOtp: otp }),
+      });
+    }
+
+    const rawToken = generateSessionToken();
+    const csrfToken = generateCsrfToken();
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
+    await bankStore.createSession({
+      userId: user.id,
+      tokenHash: hashToken(rawToken),
+      csrfToken,
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      expiresAt,
+    });
+
+    await bankStore.createNotification({
+      userId: user.id,
+      category: 'security',
+      title: 'Nouvelle connexion à votre espace',
+      message: `Connexion effectuée le ${new Date().toLocaleString('fr-FR')} depuis ${meta.ipAddress}.`,
+      emailSent: false,
+    });
+
+    await bankStore.recordAuditLog({
+      actorUserId: user.id,
+      actorEmail: user.email,
+      action: 'user.login',
+      operationType: 'auth',
+      outcome: 'success',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      detailsJson: { roles: user.roles },
+    });
+
+    res.json({
+      token: rawToken,
+      csrfToken,
+      user: sanitizeUser(user),
+    });
+  } catch (err) {
+    console.error('[AUTH-LOGIN-ERROR]', err);
+    res.status(500).json({ error: 'Erreur lors de la connexion.' });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// 3. PASSWORD RESET & SESSION MANAGEMENT
+// -----------------------------------------------------------------------------
+router.post('/forgot-password', verifyCsrfHeader, otpLimiter, async (req, res) => {
+  try {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    if (!email) return res.status(400).json({ error: 'Adresse e-mail requise.' });
+
+    const user = await bankStore.getUserByEmail(email);
+    if (!user || !user.roles.includes('client')) {
+      return res.json({
+        message: 'Si un compte client est associé à cette adresse, un code OTP de réinitialisation a été envoyé.',
+      });
+    }
+
+    const otp = generateNumericOtp(6);
+    await bankStore.createOtpCode({
+      userId: user.id,
+      email: user.email,
+      purpose: 'password_reset',
+      codeHash: hashToken(otp),
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+    });
+
+    await sendBankEmail({
+      to: user.email,
+      subject: 'ADOCREDIT BANK — Réinitialisation de mot de passe',
+      text: `Votre code OTP de réinitialisation ADOCREDIT BANK est : ${otp}`,
+      html: buildInstitutionalEmailHtml(
+        'Réinitialisation de votre mot de passe',
+        [
+          `Bonjour ${user.firstName},`,
+          'Vous avez demandé la réinitialisation de votre mot de passe. Utilisez le code OTP ci-dessous :',
+        ],
+        otp
+      ),
+    });
+
+    res.json({
+      message: 'Un code OTP de réinitialisation a été généré.',
+      ...(isSmtpConfigured ? {} : { previewOtp: otp }),
+    });
+  } catch (err) {
+    console.error('[AUTH-FORGOT-ERROR]', err);
+    res.status(500).json({ error: 'Erreur lors de la demande de réinitialisation.' });
+  }
+});
+
+const resetSchema = z.object({
+  email: z.string().trim().email(),
+  otp: z.string().trim().regex(/^\d{6}$/),
+  newPassword: z.string().min(8).max(128),
+});
+
+router.post('/reset-password', verifyCsrfHeader, otpLimiter, async (req, res) => {
+  try {
+    const parsed = resetSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Paramètres de réinitialisation invalides.' });
+    }
+    const { email, otp, newPassword } = parsed.data;
+    const meta = getClientMeta(req);
+    const user = await bankStore.getUserByEmail(email);
+    if (!user || !user.roles.includes('client')) {
+      return res.status(400).json({ error: 'Code ou e-mail invalide.' });
+    }
+
+    const record = await bankStore.getLatestOtp(user.id, 'password_reset');
+    if (!record || new Date(record.expiresAt).getTime() <= Date.now()) {
+      return res.status(400).json({ error: 'Code OTP expiré ou inexistant.' });
+    }
+    if (record.attempts >= record.maxAttempts) {
+      return res.status(429).json({ error: 'Trop de tentatives. Demandez un nouveau code.' });
+    }
+    if (hashToken(otp) !== record.codeHash) {
+      await bankStore.incrementOtpAttempts(record.id);
+      return res.status(400).json({ error: 'Code OTP incorrect.' });
+    }
+
+    await bankStore.consumeOtp(record.id);
+    const passwordHash = await hashPassword(newPassword);
+    await bankStore.updateUser(user.id, {
+      passwordHash,
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+    });
+    await bankStore.revokeOtherSessions(user.id, '');
+
+    await bankStore.createNotification({
+      userId: user.id,
+      category: 'security',
+      title: 'Mot de passe réinitialisé',
+      message: 'Votre mot de passe a été modifié avec succès.',
+      emailSent: false,
+    });
+
+    await bankStore.recordAuditLog({
+      actorUserId: user.id,
+      actorEmail: user.email,
+      action: 'user.reset_password',
+      operationType: 'auth',
+      outcome: 'success',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      detailsJson: {},
+    });
+
+    res.json({ message: 'Mot de passe réinitialisé avec succès. Vous pouvez vous connecter.' });
+  } catch (err) {
+    console.error('[AUTH-RESET-ERROR]', err);
+    res.status(500).json({ error: 'Erreur lors de la réinitialisation.' });
+  }
+});
+
+router.get('/me', requireAuth, async (req: AuthRequest, res) => {
+  res.json({ user: sanitizeUser(req.user!) });
+});
+
+router.post('/logout', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const meta = getClientMeta(req);
+    await bankStore.revokeSession(req.session!.id);
+    await bankStore.recordAuditLog({
+      actorUserId: req.user!.id,
+      actorEmail: req.user!.email,
+      action: 'user.logout',
+      operationType: 'auth',
+      outcome: 'success',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      detailsJson: {},
+    });
+    res.json({ message: 'Déconnexion réussie.' });
+  } catch {
+    res.status(500).json({ error: 'Erreur lors de la déconnexion.' });
+  }
+});
+
+router.get('/sessions', requireAuth, async (req: AuthRequest, res) => {
+  const sessions = await bankStore.listUserSessions(req.user!.id);
+  res.json({
+    sessions: sessions.map((s) => ({
+      id: s.id,
+      ipAddress: s.ipAddress,
+      userAgent: s.userAgent,
+      createdAt: s.createdAt,
+      expiresAt: s.expiresAt,
+      isCurrent: s.id === req.session!.id,
+    })),
+  });
+});
+
+router.post('/sessions/:id/revoke', requireAuth, async (req: AuthRequest, res) => {
+  const sessions = await bankStore.listUserSessions(req.user!.id);
+  const target = sessions.find((s) => s.id === req.params.id);
+  if (!target) return res.status(404).json({ error: 'Session introuvable.' });
+  await bankStore.revokeSession(target.id);
+  res.json({ message: 'Session révoquée.' });
+});
+
+const profileUpdateSchema = z.object({
+  phone: z.string().trim().min(6).max(35),
+  address: z.string().trim().min(4).max(240),
+  preferredCurrency: z.enum(['MUR', 'EUR', 'USD', 'GBP', 'CHF']),
+});
+
+router.patch('/profile', requireAuth, async (req: AuthRequest, res) => {
+  const parsed = profileUpdateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Informations de profil invalides.' });
+  }
+  const updated = await bankStore.updateUser(req.user!.id, parsed.data);
+  await bankStore.createNotification({
+    userId: req.user!.id,
+    category: 'security',
+    title: 'Profil mis à jour',
+    message: 'Vos coordonnées personnelles ont été actualisées.',
+    emailSent: false,
+  });
+  const meta = getClientMeta(req);
+  await bankStore.recordAuditLog({
+    actorUserId: req.user!.id,
+    actorEmail: req.user!.email,
+    action: 'user.profile_update',
+    operationType: 'profile',
+    outcome: 'success',
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    detailsJson: parsed.data,
+  });
+  res.json({ user: sanitizeUser(updated!) });
+});
+
+router.post('/change-password', requireAuth, async (req: AuthRequest, res) => {
+  const schema = z.object({
+    currentPassword: z.string().min(1),
+    newPassword: z.string().min(8).max(128),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Mot de passe invalide (8 caractères minimum).' });
+  }
+  const valid = await verifyPassword(parsed.data.currentPassword, req.user!.passwordHash);
+  if (!valid) {
+    return res.status(400).json({ error: 'Mot de passe actuel incorrect.' });
+  }
+  const passwordHash = await hashPassword(parsed.data.newPassword);
+  await bankStore.updateUser(req.user!.id, { passwordHash });
+  await bankStore.revokeOtherSessions(req.user!.id, req.session!.id);
+  await bankStore.createNotification({
+    userId: req.user!.id,
+    category: 'security',
+    title: 'Mot de passe modifié',
+    message: 'Votre mot de passe a été modifié et les autres sessions ont été fermées.',
+    emailSent: false,
+  });
+  res.json({ message: 'Mot de passe mis à jour avec succès.' });
+});
+
+router.post('/change-pin', requireAuth, async (req: AuthRequest, res) => {
+  const schema = z.object({
+    currentPassword: z.string().min(1, 'Mot de passe actuel requis'),
+    currentPin: z.string().trim().regex(/^\d{6}$/, 'Code PIN actuel à 6 chiffres requis').optional(),
+    newPin: z.string().trim().regex(/^\d{6}$/, 'Le nouveau code PIN doit contenir exactement 6 chiffres'),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Code PIN invalide.' });
+  }
+  const validPassword = await verifyPassword(parsed.data.currentPassword, req.user!.passwordHash);
+  const validPin = req.user!.pinHash
+    ? Boolean(parsed.data.currentPin && (await verifyPassword(parsed.data.currentPin, req.user!.pinHash)))
+    : true;
+  if (!validPassword || !validPin) {
+    return res.status(400).json({ error: 'Mot de passe ou code PIN actuel incorrect.' });
+  }
+  const pinHash = await hashPassword(parsed.data.newPin);
+  await bankStore.updateUser(req.user!.id, { pinHash });
+  await bankStore.revokeOtherSessions(req.user!.id, req.session!.id);
+  const meta = getClientMeta(req);
+  await bankStore.createNotification({
+    userId: req.user!.id,
+    category: 'security',
+    title: 'Code PIN modifié',
+    message: 'Votre code PIN de connexion à 6 chiffres a été mis à jour avec succès.',
+    emailSent: false,
+  });
+  await bankStore.recordAuditLog({
+    actorUserId: req.user!.id,
+    actorEmail: req.user!.email,
+    action: 'user.pin_change',
+    operationType: 'auth',
+    outcome: 'success',
+    ipAddress: meta.ipAddress,
+    userAgent: meta.userAgent,
+    detailsJson: {},
+  });
+  res.json({ message: 'Code PIN à 6 chiffres mis à jour avec succès.' });
+});
+
+export default router;

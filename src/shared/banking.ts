@@ -1,0 +1,246 @@
+// ==============================================================================
+// ADOCREDIT BANK — Constantes, Devises, Pays et Types partagés (Simulation)
+// ==============================================================================
+
+export type CurrencyCode = 'MUR' | 'EUR' | 'USD' | 'GBP' | 'CHF';
+
+export interface CurrencyInfo {
+  code: CurrencyCode;
+  name: string;
+  symbol: string;
+  rateToEur: number; // Taux indicatif simulé
+}
+
+export const CURRENCIES: Record<CurrencyCode, CurrencyInfo> = {
+  MUR: { code: 'MUR', name: 'Roupie mauricienne', symbol: 'Rs', rateToEur: 0.02 },
+  EUR: { code: 'EUR', name: 'Euro', symbol: '€', rateToEur: 1.0 },
+  USD: { code: 'USD', name: 'Dollar américain', symbol: '$', rateToEur: 0.92 },
+  GBP: { code: 'GBP', name: 'Livre sterling', symbol: '£', rateToEur: 1.18 },
+  CHF: { code: 'CHF', name: 'Franc suisse', symbol: 'CHF', rateToEur: 1.06 },
+};
+
+export const CURRENCY_LIST: CurrencyInfo[] = [
+  CURRENCIES.MUR, // Devise par défaut obligatoire
+  CURRENCIES.EUR,
+  CURRENCIES.USD,
+  CURRENCIES.GBP,
+  CURRENCIES.CHF,
+];
+
+// Liste des pays : Île Maurice OBLIGATOIREMENT en première position, puis ordre alphabétique
+export const COUNTRIES: string[] = [
+  'Île Maurice',
+  'Afrique du Sud',
+  'Allemagne',
+  'Australie',
+  'Belgique',
+  'Brésil',
+  'Canada',
+  'Chine',
+  'Côte d’Ivoire',
+  'Émirats arabes unis',
+  'Espagne',
+  'États-Unis',
+  'France',
+  'Inde',
+  'Italie',
+  'Japon',
+  'Luxembourg',
+  'Madagascar',
+  'Maroc',
+  'Pays-Bas',
+  'Portugal',
+  'Royaume-Uni',
+  'Sénégal',
+  'Seychelles',
+  'Singapour',
+  'Suisse',
+  'Tunisie',
+];
+
+export type RoleCode =
+  | 'client'
+  | 'super_admin'
+  | 'admin'
+  | 'account_manager'
+  | 'card_manager'
+  | 'tx_manager'
+  | 'financing_manager'
+  | 'auditor';
+
+export type PermissionCode =
+  | 'admin:dashboard'
+  | 'clients:read'
+  | 'clients:write'
+  | 'accounts:read'
+  | 'accounts:write'
+  | 'cards:read'
+  | 'cards:write'
+  | 'transactions:read'
+  | 'transactions:write'
+  | 'financing:read'
+  | 'financing:write'
+  | 'audit:read'
+  | 'admins:manage'
+  | 'system:backup';
+
+export const ROLE_LABELS: Record<RoleCode, string> = {
+  client: 'Client',
+  super_admin: 'Super Administrateur',
+  admin: 'Administrateur',
+  account_manager: 'Gestionnaire de Comptes',
+  card_manager: 'Gestionnaire de Cartes',
+  tx_manager: 'Gestionnaire des Transactions',
+  financing_manager: 'Gestionnaire des Financements',
+  auditor: 'Auditeur Lecture Seule',
+};
+
+export const ROLE_DEFAULT_PERMISSIONS: Record<RoleCode, PermissionCode[]> = {
+  client: [],
+  super_admin: [
+    'admin:dashboard',
+    'clients:read',
+    'clients:write',
+    'accounts:read',
+    'accounts:write',
+    'cards:read',
+    'cards:write',
+    'transactions:read',
+    'transactions:write',
+    'financing:read',
+    'financing:write',
+    'audit:read',
+    'admins:manage',
+    'system:backup',
+  ],
+  admin: [
+    'admin:dashboard',
+    'clients:read',
+    'clients:write',
+    'accounts:read',
+    'accounts:write',
+    'cards:read',
+    'cards:write',
+    'transactions:read',
+    'transactions:write',
+    'financing:read',
+    'financing:write',
+    'audit:read',
+  ],
+  account_manager: ['admin:dashboard', 'clients:read', 'clients:write', 'accounts:read', 'accounts:write'],
+  card_manager: ['admin:dashboard', 'clients:read', 'cards:read', 'cards:write'],
+  tx_manager: ['admin:dashboard', 'clients:read', 'transactions:read', 'transactions:write'],
+  financing_manager: ['admin:dashboard', 'clients:read', 'financing:read', 'financing:write'],
+  auditor: [
+    'admin:dashboard',
+    'clients:read',
+    'accounts:read',
+    'cards:read',
+    'transactions:read',
+    'financing:read',
+    'audit:read',
+  ],
+};
+
+export type AccountType = 'checking' | 'savings' | 'secondary' | 'multicurrency';
+export type AccountStatus = 'active' | 'suspended' | 'closed';
+
+export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
+  checking: 'Compte courant',
+  savings: 'Compte épargne',
+  secondary: 'Compte secondaire',
+  multicurrency: 'Compte multidevises',
+};
+
+export type CardType = 'virtual' | 'debit' | 'prepaid' | 'premium';
+export type CardStatus = 'pending' | 'active' | 'blocked' | 'deactivated' | 'replaced' | 'rejected';
+
+export const CARD_TYPE_LABELS: Record<CardType, string> = {
+  virtual: 'Carte virtuelle',
+  debit: 'Carte de débit',
+  prepaid: 'Carte prépayée',
+  premium: 'Carte Premium',
+};
+
+export type TransactionOperationType =
+  | 'deposit'
+  | 'withdrawal'
+  | 'internal_transfer'
+  | 'beneficiary_transfer'
+  | 'international_transfer'
+  | 'merchant_payment'
+  | 'financing_disbursement'
+  | 'admin_adjustment'
+  | 'regularization';
+
+export type TransactionStatus = 'pending' | 'processing' | 'completed' | 'rejected' | 'cancelled';
+
+export const TX_TYPE_LABELS: Record<TransactionOperationType, string> = {
+  deposit: 'Dépôt',
+  withdrawal: 'Retrait',
+  internal_transfer: 'Virement interne',
+  beneficiary_transfer: 'Virement bénéficiaire',
+  international_transfer: 'Transfert international',
+  merchant_payment: 'Paiement par carte',
+  financing_disbursement: 'Versement de financement',
+  admin_adjustment: 'Régularisation administrative',
+  regularization: 'Écriture de régularisation',
+};
+
+export const TX_STATUS_LABELS: Record<TransactionStatus, string> = {
+  pending: 'En attente',
+  processing: 'En cours',
+  completed: 'Terminé',
+  rejected: 'Refusé',
+  cancelled: 'Annulé',
+};
+
+export type FinancingStatus =
+  | 'draft'
+  | 'submitted'
+  | 'under_review'
+  | 'approved'
+  | 'rejected'
+  | 'completed';
+
+export const FINANCING_STATUS_LABELS: Record<FinancingStatus, string> = {
+  draft: 'Brouillon',
+  submitted: 'Soumise',
+  under_review: 'En cours d’examen',
+  approved: 'Approuvée',
+  rejected: 'Refusée',
+  completed: 'Terminée',
+};
+
+export function formatMoney(cents: number, currency: string = 'MUR'): string {
+  const safeCents = Number.isFinite(cents) ? cents : 0;
+  const amount = safeCents / 100;
+  const info = CURRENCIES[currency as CurrencyCode];
+  const formatted = new Intl.NumberFormat('fr-FR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(amount);
+  if (!info) return `${formatted} ${currency}`;
+  if (info.code === 'MUR') return `Rs ${formatted}`;
+  if (info.code === 'EUR') return `${formatted} €`;
+  return `${info.symbol} ${formatted}`;
+}
+
+export function getSimulatedRate(from: CurrencyCode, to: CurrencyCode): number {
+  if (from === to) return 1;
+  const fromEur = CURRENCIES[from]?.rateToEur ?? 1;
+  const toEur = CURRENCIES[to]?.rateToEur ?? 1;
+  return Number((fromEur / toEur).toFixed(6));
+}
+
+export function convertCents(amountCents: number, from: CurrencyCode, to: CurrencyCode): {
+  rate: number;
+  convertedCents: number;
+} {
+  const rate = getSimulatedRate(from, to);
+  const convertedCents = Math.max(1, Math.round(amountCents * rate));
+  return { rate, convertedCents };
+}
+
+export const SIMULATION_LEGAL_NOTICE =
+  'DOCUMENT FICTIF — ENVIRONNEMENT DE SIMULATION — SANS VALEUR FINANCIÈRE OU OFFICIELLE';

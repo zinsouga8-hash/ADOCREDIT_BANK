@@ -1,0 +1,427 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Activity,
+  ArrowLeft,
+  CreditCard,
+  FileCheck2,
+  Landmark,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Moon,
+  ShieldAlert,
+  Sun,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { PermissionCode, ROLE_LABELS, TX_TYPE_LABELS, formatMoney } from '../shared/banking.ts';
+import { useAuth } from '../context/AuthContext.tsx';
+import { apiRequest } from '../services/apiClient.ts';
+import type {
+  AuditLogEntry,
+  BankAccount,
+  BankCard,
+  BankTransaction,
+  FinancingRequest,
+  UserProfile,
+} from '../types/api.ts';
+import { BalanceChart } from '../components/BalanceChart.tsx';
+import { SimulationNoticeBar, StatusText } from '../components/StatusText.tsx';
+import { AdminAccountsView, AdminClientsView } from '../components/admin/AdminClientsAndAccounts.tsx';
+import {
+  AdminCardsView,
+  AdminFinancingView,
+  AdminTransactionsView,
+} from '../components/admin/AdminCardsTxFinancing.tsx';
+import { AdminAuditAndSystemView, AdminStaffView } from '../components/admin/AdminGovernanceViews.tsx';
+
+type AdminTab =
+  | 'dashboard'
+  | 'clients'
+  | 'accounts'
+  | 'cards'
+  | 'transactions'
+  | 'financing'
+  | 'staff'
+  | 'audit';
+
+interface AdminDashboardStats {
+  totalClients: number;
+  activeClients: number;
+  totalAccounts: number;
+  activeAccounts: number;
+  suspendedAccounts: number;
+  totalCards: number;
+  activeCards: number;
+  blockedCards: number;
+  pendingCards: number;
+  totalTransactions: number;
+  pendingTransactions: number;
+  totalFinancing: number;
+  pendingFinancing: number;
+}
+
+export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void }) {
+  const { user, logout, darkMode, toggleDarkMode } = useAuth();
+  const [tab, setTab] = useState<AdminTab>('dashboard');
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  const [stats, setStats] = useState<AdminDashboardStats | null>(null);
+  const [clients, setClients] = useState<UserProfile[]>([]);
+  const [accounts, setAccounts] = useState<BankAccount[]>([]);
+  const [cards, setCards] = useState<BankCard[]>([]);
+  const [transactions, setTransactions] = useState<BankTransaction[]>([]);
+  const [financing, setFinancing] = useState<FinancingRequest[]>([]);
+  const [recentAudit, setRecentAudit] = useState<AuditLogEntry[]>([]);
+
+  const perms = new Set<PermissionCode>(user?.permissions || []);
+
+  const loadAdminData = useCallback(async () => {
+    const tasks: Promise<any>[] = [
+      apiRequest<{ stats: AdminDashboardStats; recentAudit: AuditLogEntry[] }>('/api/admin/dashboard').then((r) => {
+        setStats(r.stats);
+        setRecentAudit(r.recentAudit);
+      }),
+    ];
+    if (perms.has('clients:read')) {
+      tasks.push(
+        apiRequest<{ clients: UserProfile[] }>('/api/admin/clients').then((r) => setClients(r.clients))
+      );
+    }
+    if (perms.has('accounts:read')) {
+      tasks.push(
+        apiRequest<{ accounts: BankAccount[] }>('/api/admin/accounts').then((r) => setAccounts(r.accounts))
+      );
+    }
+    if (perms.has('cards:read')) {
+      tasks.push(
+        apiRequest<{ cards: BankCard[] }>('/api/admin/cards').then((r) => setCards(r.cards))
+      );
+    }
+    if (perms.has('transactions:read')) {
+      tasks.push(
+        apiRequest<{ transactions: BankTransaction[] }>('/api/admin/transactions').then((r) =>
+          setTransactions(r.transactions)
+        )
+      );
+    }
+    if (perms.has('financing:read')) {
+      tasks.push(
+        apiRequest<{ financing: FinancingRequest[] }>('/api/admin/financing').then((r) =>
+          setFinancing(r.financing)
+        )
+      );
+    }
+    await Promise.allSettled(tasks);
+  }, [user?.id]);
+
+  useEffect(() => {
+    loadAdminData();
+  }, [loadAdminData]);
+
+  const navItems: Array<{
+    id: AdminTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    visible: boolean;
+  }> = [
+    { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard, visible: true },
+    { id: 'clients', label: 'Clients', icon: Users, visible: perms.has('clients:read') },
+    { id: 'accounts', label: 'Comptes', icon: Wallet, visible: perms.has('accounts:read') },
+    { id: 'cards', label: 'Cartes bancaires', icon: CreditCard, visible: perms.has('cards:read') },
+    { id: 'transactions', label: 'Transactions', icon: Activity, visible: perms.has('transactions:read') },
+    { id: 'financing', label: 'Financements', icon: Landmark, visible: perms.has('financing:read') },
+    { id: 'staff', label: 'Profil & Sécurité', icon: ShieldAlert, visible: perms.has('admins:manage') },
+    { id: 'audit', label: 'Audit & Sauvegardes', icon: FileCheck2, visible: perms.has('audit:read') },
+  ];
+
+  const txChartPoints = transactions
+    .slice(0, 10)
+    .reverse()
+    .map((t) => ({
+      label: new Date(t.createdAt).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' }),
+      valueCents: t.amountCents,
+    }));
+
+  const primaryRoleLabel = user?.roles[0] ? ROLE_LABELS[user.roles[0]] : 'Administration';
+
+  return (
+    <div className="flex min-h-screen bg-white text-[#0B1F3A] dark:bg-[#060F1D] dark:text-slate-100">
+      <aside className="hidden w-64 shrink-0 flex-col bg-[#0B1F3A] text-white lg:flex">
+        <div className="border-b border-white/10 px-6 py-5">
+          <div className="font-display text-lg font-bold tracking-tight">ADOCREDIT BANK</div>
+          <div className="mt-1 text-[11px] text-slate-300">Administration Centrale</div>
+        </div>
+        <nav className="flex-1 space-y-0.5 px-3 py-4">
+          {navItems
+            .filter((i) => i.visible)
+            .map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-medium whitespace-nowrap ${
+                    tab === item.id
+                      ? 'bg-white font-semibold text-[#0B1F3A]'
+                      : 'text-slate-200 hover:bg-[#142D4E]'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+        </nav>
+        <div className="border-t border-white/10 p-4 text-xs">
+          <button
+            type="button"
+            onClick={onSwitchToClient}
+            className="mb-2 flex w-full items-center gap-2 rounded-lg border border-white/25 px-3 py-2 font-medium text-white hover:bg-[#142D4E]"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>Vue Espace Client</span>
+          </button>
+          <button
+            type="button"
+            onClick={logout}
+            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-slate-300 hover:bg-[#142D4E] hover:text-white"
+          >
+            <LogOut className="h-4 w-4" />
+            <span>Déconnexion</span>
+          </button>
+        </div>
+      </aside>
+
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div className="fixed inset-0 bg-black/50" onClick={() => setMobileOpen(false)} />
+          <aside className="relative z-10 flex w-72 flex-col bg-[#0B1F3A] text-white">
+            <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+              <span className="font-display font-bold">ADOCREDIT ADMIN</span>
+              <button type="button" onClick={() => setMobileOpen(false)}>
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <nav className="flex-1 space-y-1 p-3">
+              {navItems
+                .filter((i) => i.visible)
+                .map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setTab(item.id);
+                        setMobileOpen(false);
+                      }}
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm ${
+                        tab === item.id ? 'bg-white font-semibold text-[#0B1F3A]' : 'text-slate-200'
+                      }`}
+                    >
+                      <Icon className="h-4 w-4" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+            </nav>
+          </aside>
+        </div>
+      )}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <SimulationNoticeBar />
+
+        <header className="flex items-center justify-between gap-8 border-b border-slate-200 bg-white px-6 py-3.5 dark:border-slate-800 dark:bg-[#0B1F3A]">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              className="rounded-lg border border-slate-200 p-2 lg:hidden dark:border-slate-700"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <div className="text-sm font-semibold">
+              Administration ADOCREDIT BANK / {navItems.find((i) => i.id === tab)?.label}
+            </div>
+          </div>
+
+          <div className="hidden items-center gap-3 text-xs text-[#64748B] sm:flex dark:text-slate-300">
+            <span>
+              {user?.firstName} {user?.lastName}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="font-semibold text-[#0B1F3A] dark:text-white">{primaryRoleLabel}</span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={toggleDarkMode}
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700"
+            >
+              {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={loadAdminData}
+              className="rounded-lg bg-[#0B1F3A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+            >
+              Actualiser
+            </button>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-6xl flex-1 p-6 sm:p-8">
+          {tab === 'dashboard' && stats && (
+            <div className="space-y-8">
+              <div>
+                <h1 className="font-display text-2xl font-bold">
+                  Tableau de bord de gouvernance
+                </h1>
+                <p className="text-sm text-[#64748B]">
+                  Indicateurs dynamiques de la plateforme de simulation ADOCREDIT BANK.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+                  <div className="text-xs text-[#64748B]">Clients enregistrés</div>
+                  <div className="mt-2 font-mono-tabular text-2xl font-bold">{stats.totalClients}</div>
+                  <div className="mt-1 text-xs text-[#64748B]">{stats.activeClients} actif(s)</div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+                  <div className="text-xs text-[#64748B]">Comptes bancaires</div>
+                  <div className="mt-2 font-mono-tabular text-2xl font-bold">{stats.totalAccounts}</div>
+                  <div className="mt-1 text-xs text-[#64748B]">
+                    {stats.activeAccounts} actif(s) · {stats.suspendedAccounts} suspendu(s)
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+                  <div className="text-xs text-[#64748B]">Cartes bancaires</div>
+                  <div className="mt-2 font-mono-tabular text-2xl font-bold">{stats.totalCards}</div>
+                  <div className="mt-1 text-xs text-[#64748B]">
+                    {stats.activeCards} active(s) · {stats.blockedCards} bloquée(s) · {stats.pendingCards} en attente
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+                  <div className="text-xs text-[#64748B]">Transactions & Financements</div>
+                  <div className="mt-2 font-mono-tabular text-2xl font-bold">
+                    {stats.totalTransactions} / {stats.totalFinancing}
+                  </div>
+                  <div className="mt-1 text-xs text-[#64748B]">
+                    {stats.pendingTransactions} op. en attente · {stats.pendingFinancing} financement(s)
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                <div className="lg:col-span-7">
+                  <BalanceChart
+                    points={txChartPoints}
+                    currency="MUR"
+                    title="Activité récente des transactions (montants nominaux)"
+                  />
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+                  <h3 className="mb-3 font-display text-sm font-bold">Derniers événements d’audit</h3>
+                  <div className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
+                    {recentAudit.slice(0, 7).map((l) => (
+                      <div key={l.id} className="py-2">
+                        <div className="flex justify-between font-medium">
+                          <span className="font-mono-tabular">{l.action}</span>
+                          <span className="text-[#64748B]">
+                            {new Date(l.createdAt).toLocaleTimeString('fr-FR')}
+                          </span>
+                        </div>
+                        <div className="text-[#64748B]">{l.actorEmail || 'Système'}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {transactions.length > 0 && (
+                <div className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+                  <h3 className="mb-3 font-display text-base font-bold">Opérations récentes</h3>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-200 text-[#64748B] dark:border-slate-800">
+                        <tr>
+                          <th className="py-2 pr-4">Référence</th>
+                          <th className="py-2 pr-4">Client</th>
+                          <th className="py-2 pr-4">Type</th>
+                          <th className="py-2 pr-4">Statut</th>
+                          <th className="py-2 text-right">Montant</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {transactions.slice(0, 8).map((t) => (
+                          <tr key={t.id}>
+                            <td className="py-2.5 pr-4 font-mono-tabular font-semibold">{t.reference}</td>
+                            <td className="py-2.5 pr-4">{t.ownerLabel}</td>
+                            <td className="py-2.5 pr-4">{TX_TYPE_LABELS[t.operationType]}</td>
+                            <td className="py-2.5 pr-4">
+                              <StatusText status={t.status} />
+                            </td>
+                            <td className="py-2.5 text-right font-mono-tabular font-semibold">
+                              {formatMoney(t.amountCents, t.currency)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {tab === 'clients' && (
+            <AdminClientsView
+              clients={clients}
+              canWrite={perms.has('clients:write')}
+              onRefresh={loadAdminData}
+            />
+          )}
+          {tab === 'accounts' && (
+            <AdminAccountsView
+              accounts={accounts}
+              clients={clients}
+              canWrite={perms.has('accounts:write')}
+              onRefresh={loadAdminData}
+            />
+          )}
+          {tab === 'cards' && (
+            <AdminCardsView
+              cards={cards}
+              canWrite={perms.has('cards:write')}
+              onRefresh={loadAdminData}
+            />
+          )}
+          {tab === 'transactions' && (
+            <AdminTransactionsView
+              transactions={transactions}
+              canWrite={perms.has('transactions:write')}
+              onRefresh={loadAdminData}
+            />
+          )}
+          {tab === 'financing' && (
+            <AdminFinancingView
+              financing={financing}
+              canWrite={perms.has('financing:write')}
+              onRefresh={loadAdminData}
+            />
+          )}
+          {tab === 'staff' && perms.has('admins:manage') && <AdminStaffView />}
+          {tab === 'audit' && perms.has('audit:read') && (
+            <AdminAuditAndSystemView canBackup={perms.has('system:backup')} />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

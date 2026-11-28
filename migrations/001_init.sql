@@ -1,0 +1,302 @@
+-- ==============================================================================
+-- ADOCREDIT BANK — Schéma PostgreSQL complet (Supabase PostgreSQL)
+-- Environnement de simulation bancaire (aucune donnée bancaire réelle)
+-- ==============================================================================
+
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+-- 1. RÔLES ET PERMISSIONS (RBAC)
+CREATE TABLE IF NOT EXISTS roles (
+  id SERIAL PRIMARY KEY,
+  code VARCHAR(64) NOT NULL UNIQUE,
+  name VARCHAR(120) NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS permissions (
+  id SERIAL PRIMARY KEY,
+  code VARCHAR(100) NOT NULL UNIQUE,
+  description TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS role_permissions (
+  role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+  permission_id INTEGER NOT NULL REFERENCES permissions(id) ON DELETE CASCADE,
+  PRIMARY KEY (role_id, permission_id)
+);
+
+-- 2. UTILISATEURS & SESSIONS
+CREATE TABLE IF NOT EXISTS users (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  client_code VARCHAR(32) NOT NULL UNIQUE,
+  first_name VARCHAR(100) NOT NULL,
+  last_name VARCHAR(100) NOT NULL,
+  email VARCHAR(255) NOT NULL UNIQUE,
+  phone VARCHAR(40) NOT NULL,
+  birth_date DATE NOT NULL,
+  country VARCHAR(100) NOT NULL,
+  address TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  pin_hash TEXT NOT NULL DEFAULT '',
+  preferred_currency VARCHAR(8) NOT NULL DEFAULT 'MUR',
+  email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  status VARCHAR(32) NOT NULL DEFAULT 'pending_verification', -- pending_verification | active | suspended | disabled
+  failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+  locked_until TIMESTAMPTZ NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+CREATE INDEX IF NOT EXISTS idx_users_status ON users(status);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_hash TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS user_roles (
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+  assigned_by UUID NULL REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_id, role_id)
+);
+
+CREATE TABLE IF NOT EXISTS otp_codes (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NULL REFERENCES users(id) ON DELETE CASCADE,
+  email VARCHAR(255) NOT NULL,
+  purpose VARCHAR(40) NOT NULL, -- email_verification | pre_register | password_reset
+  code_hash TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 5,
+  expires_at TIMESTAMPTZ NOT NULL,
+  consumed_at TIMESTAMPTZ NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_otp_email_purpose ON otp_codes(email, purpose, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  csrf_token TEXT NOT NULL,
+  ip_address VARCHAR(64) NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '',
+  expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
+
+-- 3. COMPTES BANCAIRES FICTIFS & SOLDES
+CREATE TABLE IF NOT EXISTS accounts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  account_number VARCHAR(36) NOT NULL UNIQUE, -- Format fictif ADOC-SIM-XXXX
+  iban_sim VARCHAR(44) NOT NULL UNIQUE,       -- Format fictif FR00ADOC... / MU00ADOC...
+  account_type VARCHAR(32) NOT NULL,          -- checking | savings | secondary | multicurrency
+  currency VARCHAR(8) NOT NULL DEFAULT 'MUR',
+  label VARCHAR(120) NOT NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'active', -- active | suspended | closed
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_accounts_user ON accounts(user_id);
+
+CREATE TABLE IF NOT EXISTS account_balances (
+  account_id UUID PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  available_balance_cents BIGINT NOT NULL DEFAULT 0 CHECK (available_balance_cents >= 0),
+  ledger_balance_cents BIGINT NOT NULL DEFAULT 0 CHECK (ledger_balance_cents >= 0),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 4. CARTES BANCAIRES SIMULÉES (AUCUN PAN RÉEL, AUCUN CVV, AUCUN PIN)
+CREATE TABLE IF NOT EXISTS cards (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  account_id UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  card_uid VARCHAR(36) NOT NULL UNIQUE,
+  masked_pan_sim VARCHAR(32) NOT NULL,        -- Ex: TEST 9999 •••• •••• 4821
+  card_type VARCHAR(32) NOT NULL,             -- virtual | debit | prepaid | premium
+  tier_label VARCHAR(64) NOT NULL,
+  holder_name VARCHAR(120) NOT NULL,
+  expiry_sim VARCHAR(10) NOT NULL,            -- Ex: 12/29
+  daily_limit_cents BIGINT NOT NULL DEFAULT 15000000,
+  monthly_limit_cents BIGINT NOT NULL DEFAULT 60000000,
+  status VARCHAR(24) NOT NULL DEFAULT 'pending', -- pending | active | blocked | deactivated | replaced | rejected
+  replaced_from_card_id UUID NULL REFERENCES cards(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_cards_user ON cards(user_id);
+CREATE INDEX IF NOT EXISTS idx_cards_account ON cards(account_id);
+
+-- 5. BÉNÉFICIAIRES FICTIFS
+CREATE TABLE IF NOT EXISTS beneficiaries (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name VARCHAR(140) NOT NULL,
+  bank_name VARCHAR(140) NOT NULL,
+  country VARCHAR(100) NOT NULL,
+  account_ref_sim VARCHAR(64) NOT NULL,
+  currency VARCHAR(8) NOT NULL DEFAULT 'MUR',
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_beneficiaries_user ON beneficiaries(user_id);
+
+-- 6. MOTEUR DE TRANSACTIONS FICTIVES
+CREATE TABLE IF NOT EXISTS transactions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  reference VARCHAR(48) NOT NULL UNIQUE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  from_account_id UUID NULL REFERENCES accounts(id) ON DELETE SET NULL,
+  to_account_id UUID NULL REFERENCES accounts(id) ON DELETE SET NULL,
+  beneficiary_id UUID NULL REFERENCES beneficiaries(id) ON DELETE SET NULL,
+  card_id UUID NULL REFERENCES cards(id) ON DELETE SET NULL,
+  operation_type VARCHAR(40) NOT NULL, -- deposit | withdrawal | internal_transfer | beneficiary_transfer | international_transfer | merchant_payment | financing_disbursement | admin_adjustment | regularization
+  amount_cents BIGINT NOT NULL CHECK (amount_cents > 0),
+  currency VARCHAR(8) NOT NULL,
+  exchange_rate NUMERIC(14, 6) NOT NULL DEFAULT 1.0,
+  converted_amount_cents BIGINT NOT NULL CHECK (converted_amount_cents > 0),
+  target_currency VARCHAR(8) NOT NULL,
+  description TEXT NOT NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'completed', -- pending | processing | completed | rejected | cancelled
+  reviewed_by UUID NULL REFERENCES users(id) ON DELETE SET NULL,
+  review_note TEXT NOT NULL DEFAULT '',
+  reversed_by_tx_id UUID NULL REFERENCES transactions(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_transactions_user ON transactions(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_transactions_from ON transactions(from_account_id);
+CREATE INDEX IF NOT EXISTS idx_transactions_to ON transactions(to_account_id);
+CREATE INDEX IF NOT EXISTS idx_transactions_status ON transactions(status);
+
+-- 7. FINANCEMENTS & CRÉDITS SIMULÉS
+CREATE TABLE IF NOT EXISTS financing_requests (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  reference VARCHAR(48) NOT NULL UNIQUE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  account_id UUID NULL REFERENCES accounts(id) ON DELETE SET NULL,
+  amount_cents BIGINT NOT NULL CHECK (amount_cents > 0),
+  currency VARCHAR(8) NOT NULL DEFAULT 'MUR',
+  duration_months INTEGER NOT NULL CHECK (duration_months > 0),
+  purpose TEXT NOT NULL,
+  employment_info TEXT NOT NULL,
+  monthly_income_cents BIGINT NOT NULL DEFAULT 0,
+  status VARCHAR(24) NOT NULL DEFAULT 'submitted', -- draft | submitted | under_review | approved | rejected | completed
+  admin_comment TEXT NOT NULL DEFAULT '',
+  reviewed_by UUID NULL REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_financing_user ON financing_requests(user_id, created_at DESC);
+
+-- 8. NOTIFICATIONS, DOCUMENTS & ASSISTANCE ZOHO MAIL
+CREATE TABLE IF NOT EXISTS notifications (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  category VARCHAR(48) NOT NULL,
+  title VARCHAR(180) NOT NULL,
+  message TEXT NOT NULL,
+  is_read BOOLEAN NOT NULL DEFAULT FALSE,
+  email_sent BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS documents (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  doc_type VARCHAR(48) NOT NULL, -- statement | tx_receipt | financing_dossier | monthly_summary
+  title VARCHAR(200) NOT NULL,
+  reference VARCHAR(64) NOT NULL UNIQUE,
+  metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS support_tickets (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  reference VARCHAR(48) NOT NULL UNIQUE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  subject VARCHAR(200) NOT NULL,
+  category VARCHAR(64) NOT NULL,
+  message TEXT NOT NULL,
+  zoho_forwarded BOOLEAN NOT NULL DEFAULT FALSE,
+  status VARCHAR(24) NOT NULL DEFAULT 'open',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 9. JOURNALISATION D'AUDIT, ACTIONS ADMIN & PARAMÈTRES SYSTÈME
+CREATE TABLE IF NOT EXISTS admin_actions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  admin_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  target_user_id UUID NULL REFERENCES users(id) ON DELETE SET NULL,
+  action_type VARCHAR(80) NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  actor_user_id UUID NULL REFERENCES users(id) ON DELETE SET NULL,
+  actor_email VARCHAR(255) NOT NULL DEFAULT '',
+  action VARCHAR(100) NOT NULL,
+  operation_type VARCHAR(64) NOT NULL,
+  outcome VARCHAR(32) NOT NULL, -- success | denied | error
+  ip_address VARCHAR(64) NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '',
+  details_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS system_settings (
+  key VARCHAR(100) PRIMARY KEY,
+  value_json JSONB NOT NULL,
+  updated_by UUID NULL REFERENCES users(id) ON DELETE SET NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- ==============================================================================
+-- DONNÉES DE RÉFÉRENCE (RÔLES & PERMISSIONS RBAC)
+-- ==============================================================================
+INSERT INTO roles (code, name, description) VALUES
+  ('client', 'Client', 'Client standard de la plateforme de simulation ADOCREDIT BANK'),
+  ('super_admin', 'Super Administrateur', 'Contrôle intégral, gestion des administrateurs, permissions et sauvegardes'),
+  ('admin', 'Administrateur', 'Gestion générale des clients, comptes, cartes, transactions et financements'),
+  ('account_manager', 'Gestionnaire de Comptes', 'Création, activation, suspension et régularisation des comptes'),
+  ('card_manager', 'Gestionnaire de Cartes', 'Approbation, blocage, déblocage et plafonds des cartes simulées'),
+  ('tx_manager', 'Gestionnaire des Transactions', 'Examen, approbation, refus et régularisation des transactions'),
+  ('financing_manager', 'Gestionnaire des Financements', 'Analyse, commentaire et décision sur les dossiers de financement'),
+  ('auditor', 'Auditeur Lecture Seule', 'Consultation des journaux, statistiques et historiques sans modification')
+ON CONFLICT (code) DO NOTHING;
+
+INSERT INTO permissions (code, description) VALUES
+  ('admin:dashboard', 'Consulter le tableau de bord administrateur'),
+  ('clients:read', 'Consulter les fiches clients'),
+  ('clients:write', 'Modifier le statut ou le profil autorisé des clients'),
+  ('accounts:read', 'Consulter les comptes bancaires'),
+  ('accounts:write', 'Créer, modifier et régulariser les comptes'),
+  ('cards:read', 'Consulter toutes les cartes'),
+  ('cards:write', 'Approuver, bloquer et modifier les plafonds des cartes'),
+  ('transactions:read', 'Consulter toutes les transactions'),
+  ('transactions:write', 'Approuver, refuser ou régulariser les transactions'),
+  ('financing:read', 'Consulter les demandes de financement'),
+  ('financing:write', 'Examiner, commenter et statuer sur les financements'),
+  ('audit:read', 'Consulter les journaux d audit et actions admin'),
+  ('admins:manage', 'Créer des administrateurs et gérer les rôles/permissions'),
+  ('system:backup', 'Exporter les sauvegardes et modifier les paramètres système')
+ON CONFLICT (code) DO NOTHING;

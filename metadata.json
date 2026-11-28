@@ -1,0 +1,6 @@
+{
+  "name": "ADOCREDIT BANK",
+  "description": "Plateforme bancaire numérique de simulation institutionnelle — Siège fictif en France (Environnement de démonstration et de test).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,2214 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { Pool, PoolClient } from 'pg';
+import { env, isPostgresConfigured } from '../config/env.ts';
+import { runPostgresMigrations } from './migrate.ts';
+import type {
+  DbAccount,
+  DbAdminAction,
+  DbAuditLog,
+  DbBeneficiary,
+  DbCard,
+  DbDocument,
+  DbFinancingRequest,
+  DbNotification,
+  DbOtpCode,
+  DbSession,
+  DbSupportTicket,
+  DbTransaction,
+  DbUser,
+  SystemSettingsMap,
+} from './types.ts';
+import {
+  CURRENCIES,
+  CurrencyCode,
+  RoleCode,
+  convertCents,
+} from '../../src/shared/banking.ts';
+
+interface LocalDbState {
+  users: DbUser[];
+  otpCodes: DbOtpCode[];
+  sessions: DbSession[];
+  accounts: DbAccount[];
+  cards: DbCard[];
+  beneficiaries: DbBeneficiary[];
+  transactions: DbTransaction[];
+  financingRequests: DbFinancingRequest[];
+  notifications: DbNotification[];
+  documents: DbDocument[];
+  supportTickets: DbSupportTicket[];
+  adminActions: DbAdminAction[];
+  auditLogs: DbAuditLog[];
+  settings: SystemSettingsMap;
+}
+
+const DEFAULT_SETTINGS: SystemSettingsMap = {
+  pendingTxThresholdEur: 25000,
+  allowNewRegistrations: true,
+  simulationNotice:
+    'ADOCREDIT BANK — Environnement de simulation bancaire. Aucune opération financière réelle.',
+};
+
+const DATA_DIR = path.resolve(process.cwd(), '.data');
+const DATA_FILE = path.join(DATA_DIR, 'adocredit_store.json');
+
+class BankStore {
+  private pool: Pool | null = null;
+  private pgReady = false;
+  private pgInitPromise: Promise<void> | null = null;
+  private localState: LocalDbState | null = null;
+  private lockQueue: Promise<unknown> = Promise.resolve();
+
+  getBackendMode(): 'postgresql' | 'local_simulation' {
+    return isPostgresConfigured ? 'postgresql' : 'local_simulation';
+  }
+
+  private async getPool(): Promise<Pool> {
+    if (!this.pool) {
+      this.pool = new Pool({
+        connectionString: env.databaseUrl,
+        max: 10,
+        connectionTimeoutMillis: 12000,
+        ssl: env.databaseUrl.includes('localhost') || env.databaseUrl.includes('127.0.0.1')
+          ? false
+          : { rejectUnauthorized: false },
+      });
+      this.pool.on('error', (err) => {
+        console.error('[PG-POOL-ERROR]', err.message);
+      });
+    }
+    if (!this.pgReady) {
+      if (!this.pgInitPromise) {
+        this.pgInitPromise = (async () => {
+          await runPostgresMigrations(this.pool!);
+          this.pgReady = true;
+        })().catch((err) => {
+          this.pgInitPromise = null;
+          throw err;
+        });
+      }
+      await this.pgInitPromise;
+    }
+    return this.pool;
+  }
+
+  private loadLocalState(): LocalDbState {
+    if (this.localState) return this.localState;
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (fs.existsSync(DATA_FILE)) {
+      try {
+        const raw = fs.readFileSync(DATA_FILE, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<LocalDbState>;
+        this.localState = {
+          users: parsed.users || [],
+          otpCodes: parsed.otpCodes || [],
+          sessions: parsed.sessions || [],
+          accounts: parsed.accounts || [],
+          cards: parsed.cards || [],
+          beneficiaries: parsed.beneficiaries || [],
+          transactions: parsed.transactions || [],
+          financingRequests: parsed.financingRequests || [],
+          notifications: parsed.notifications || [],
+          documents: parsed.documents || [],
+          supportTickets: parsed.supportTickets || [],
+          adminActions: parsed.adminActions || [],
+          auditLogs: parsed.auditLogs || [],
+          settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
+        };
+        return this.localState;
+      } catch {
+        // Fallback to fresh state if file corrupted
+      }
+    }
+    this.localState = {
+      users: [],
+      otpCodes: [],
+      sessions: [],
+      accounts: [],
+      cards: [],
+      beneficiaries: [],
+      transactions: [],
+      financingRequests: [],
+      notifications: [],
+      documents: [],
+      supportTickets: [],
+      adminActions: [],
+      auditLogs: [],
+      settings: { ...DEFAULT_SETTINGS },
+    };
+    this.persistLocalState(this.localState);
+    return this.localState;
+  }
+
+  private persistLocalState(state: LocalDbState) {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmp = `${DATA_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
+    fs.renameSync(tmp, DATA_FILE);
+  }
+
+  private withLocalLock<T>(fn: (state: LocalDbState) => T | Promise<T>): Promise<T> {
+    const next = this.lockQueue.then(async () => {
+      const state = this.loadLocalState();
+      const result = await fn(state);
+      this.persistLocalState(state);
+      return result;
+    });
+    this.lockQueue = next.catch(() => {});
+    return next;
+  }
+
+  private async withPgTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    const pool = await this.getPool();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await fn(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // USERS & ROLES
+  // ---------------------------------------------------------------------------
+  async hasSuperAdmin(): Promise<boolean> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        s.users.some((u) => u.roles.includes('super_admin'))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `SELECT 1 FROM user_roles ur
+       JOIN roles r ON r.id = ur.role_id
+       WHERE r.code = 'super_admin' LIMIT 1`
+    );
+    return res.rowCount! > 0;
+  }
+
+  async getSingleSuperAdmin(): Promise<DbUser | null> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const u = s.users.find((x) => x.roles.includes('super_admin'));
+        return u ? { ...u, roles: [...u.roles] } : null;
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `SELECT u.* FROM users u
+       JOIN user_roles ur ON ur.user_id = u.id
+       JOIN roles r ON r.id = ur.role_id
+       WHERE r.code = 'super_admin'
+       ORDER BY u.created_at ASC LIMIT 1`
+    );
+    if (res.rowCount === 0) return null;
+    const rolesRes = await pool.query(
+      `SELECT r.code FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = $1`,
+      [res.rows[0].id]
+    );
+    return this.mapPgUser(
+      res.rows[0],
+      rolesRes.rows.map((r) => r.code as RoleCode)
+    );
+  }
+
+  async getUserByEmailOrCode(identifier: string): Promise<DbUser | null> {
+    const clean = identifier.trim().toLowerCase();
+    if (!clean) return null;
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const u = s.users.find(
+          (x) => x.email.toLowerCase() === clean || x.clientCode.toLowerCase() === clean
+        );
+        return u ? { ...u, roles: [...u.roles] } : null;
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      'SELECT * FROM users WHERE LOWER(email) = LOWER($1) OR LOWER(client_code) = LOWER($1) LIMIT 1',
+      [clean]
+    );
+    if (res.rowCount === 0) return null;
+    const rolesRes = await pool.query(
+      `SELECT r.code FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = $1`,
+      [res.rows[0].id]
+    );
+    return this.mapPgUser(
+      res.rows[0],
+      rolesRes.rows.map((r) => r.code as RoleCode)
+    );
+  }
+
+  private mapPgUser(row: any, roles: RoleCode[]): DbUser {
+    return {
+      id: row.id,
+      clientCode: row.client_code,
+      firstName: row.first_name,
+      lastName: row.last_name,
+      email: row.email,
+      phone: row.phone,
+      birthDate:
+        row.birth_date instanceof Date
+          ? row.birth_date.toISOString().slice(0, 10)
+          : String(row.birth_date).slice(0, 10),
+      country: row.country,
+      address: row.address,
+      passwordHash: row.password_hash,
+      pinHash: row.pin_hash || '',
+      preferredCurrency: row.preferred_currency as CurrencyCode,
+      emailVerified: Boolean(row.email_verified),
+      status: row.status,
+      failedLoginAttempts: Number(row.failed_login_attempts || 0),
+      lockedUntil: row.locked_until ? new Date(row.locked_until).toISOString() : null,
+      roles,
+      createdAt: new Date(row.created_at).toISOString(),
+      updatedAt: new Date(row.updated_at).toISOString(),
+    };
+  }
+
+  async createUser(input: {
+    clientCode: string;
+    firstName: string;
+    lastName: string;
+    email: string;
+    phone: string;
+    birthDate: string;
+    country: string;
+    address: string;
+    passwordHash: string;
+    pinHash?: string;
+    preferredCurrency: CurrencyCode;
+    emailVerified?: boolean;
+    status?: DbUser['status'];
+    roles?: RoleCode[];
+    assignedBy?: string | null;
+  }): Promise<DbUser> {
+    const email = input.email.trim().toLowerCase();
+    const roles: RoleCode[] = input.roles && input.roles.length > 0 ? input.roles : ['client'];
+    const now = new Date().toISOString();
+
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        if (s.users.some((u) => u.email.toLowerCase() === email)) {
+          throw new Error('EMAIL_EXISTS');
+        }
+        const user: DbUser = {
+          id: crypto.randomUUID(),
+          clientCode: input.clientCode,
+          firstName: input.firstName,
+          lastName: input.lastName,
+          email,
+          phone: input.phone,
+          birthDate: input.birthDate,
+          country: input.country,
+          address: input.address,
+          passwordHash: input.passwordHash,
+          pinHash: input.pinHash || '',
+          preferredCurrency: input.preferredCurrency,
+          emailVerified: input.emailVerified ?? false,
+          status: input.status ?? 'pending_verification',
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+          roles,
+          createdAt: now,
+          updatedAt: now,
+        };
+        s.users.push(user);
+        return { ...user };
+      });
+    }
+
+    return this.withPgTx(async (client) => {
+      const existing = await client.query('SELECT id FROM users WHERE LOWER(email) = LOWER($1)', [email]);
+      if (existing.rowCount! > 0) throw new Error('EMAIL_EXISTS');
+
+      const res = await client.query(
+        `INSERT INTO users (client_code, first_name, last_name, email, phone, birth_date, country, address, password_hash, pin_hash, preferred_currency, email_verified, status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+         RETURNING *`,
+        [
+          input.clientCode,
+          input.firstName,
+          input.lastName,
+          email,
+          input.phone,
+          input.birthDate,
+          input.country,
+          input.address,
+          input.passwordHash,
+          input.pinHash || '',
+          input.preferredCurrency,
+          input.emailVerified ?? false,
+          input.status ?? 'pending_verification',
+        ]
+      );
+      const userRow = res.rows[0];
+      for (const roleCode of roles) {
+        const r = await client.query('SELECT id FROM roles WHERE code = $1', [roleCode]);
+        if (r.rowCount! > 0) {
+          await client.query(
+            `INSERT INTO user_roles (user_id, role_id, assigned_by) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`,
+            [userRow.id, r.rows[0].id, input.assignedBy || null]
+          );
+        }
+      }
+      return this.mapPgUser(userRow, roles);
+    });
+  }
+
+  async getUserByEmail(email: string): Promise<DbUser | null> {
+    const clean = email.trim().toLowerCase();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const u = s.users.find((x) => x.email.toLowerCase() === clean);
+        return u ? { ...u, roles: [...u.roles] } : null;
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1', [clean]);
+    if (res.rowCount === 0) return null;
+    const rolesRes = await pool.query(
+      `SELECT r.code FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = $1`,
+      [res.rows[0].id]
+    );
+    return this.mapPgUser(
+      res.rows[0],
+      rolesRes.rows.map((r) => r.code as RoleCode)
+    );
+  }
+
+  async getUserById(id: string): Promise<DbUser | null> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const u = s.users.find((x) => x.id === id);
+        return u ? { ...u, roles: [...u.roles] } : null;
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM users WHERE id = $1 LIMIT 1', [id]);
+    if (res.rowCount === 0) return null;
+    const rolesRes = await pool.query(
+      `SELECT r.code FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = $1`,
+      [id]
+    );
+    return this.mapPgUser(
+      res.rows[0],
+      rolesRes.rows.map((r) => r.code as RoleCode)
+    );
+  }
+
+  async listUsers(): Promise<DbUser[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        [...s.users]
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .map((u) => ({ ...u, roles: [...u.roles] }))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM users ORDER BY created_at DESC');
+    const rolesRes = await pool.query(
+      `SELECT ur.user_id, r.code FROM user_roles ur JOIN roles r ON r.id = ur.role_id`
+    );
+    const roleMap = new Map<string, RoleCode[]>();
+    for (const row of rolesRes.rows) {
+      const list = roleMap.get(row.user_id) || [];
+      list.push(row.code as RoleCode);
+      roleMap.set(row.user_id, list);
+    }
+    return res.rows.map((row) => this.mapPgUser(row, roleMap.get(row.id) || ['client']));
+  }
+
+  async updateUser(
+    id: string,
+    patch: Partial<
+      Pick<
+        DbUser,
+        | 'clientCode'
+        | 'email'
+        | 'firstName'
+        | 'lastName'
+        | 'phone'
+        | 'country'
+        | 'address'
+        | 'passwordHash'
+        | 'pinHash'
+        | 'preferredCurrency'
+        | 'emailVerified'
+        | 'status'
+        | 'failedLoginAttempts'
+        | 'lockedUntil'
+      >
+    >
+  ): Promise<DbUser | null> {
+    const now = new Date().toISOString();
+    const cleanPatch = { ...patch };
+    if (cleanPatch.email !== undefined) {
+      cleanPatch.email = cleanPatch.email.trim().toLowerCase();
+    }
+    if (cleanPatch.clientCode !== undefined) {
+      cleanPatch.clientCode = cleanPatch.clientCode.trim();
+    }
+
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const u = s.users.find((x) => x.id === id);
+        if (!u) return null;
+        if (
+          cleanPatch.email &&
+          s.users.some((x) => x.id !== id && x.email.toLowerCase() === cleanPatch.email)
+        ) {
+          throw new Error('EMAIL_EXISTS');
+        }
+        if (
+          cleanPatch.clientCode &&
+          s.users.some(
+            (x) => x.id !== id && x.clientCode.toLowerCase() === cleanPatch.clientCode!.toLowerCase()
+          )
+        ) {
+          throw new Error('CLIENT_CODE_EXISTS');
+        }
+        Object.assign(u, cleanPatch, { updatedAt: now });
+        return { ...u, roles: [...u.roles] };
+      });
+    }
+
+    const pool = await this.getPool();
+    if (cleanPatch.email) {
+      const dup = await pool.query(
+        'SELECT id FROM users WHERE LOWER(email) = LOWER($1) AND id <> $2 LIMIT 1',
+        [cleanPatch.email, id]
+      );
+      if (dup.rowCount! > 0) throw new Error('EMAIL_EXISTS');
+    }
+    if (cleanPatch.clientCode) {
+      const dup = await pool.query(
+        'SELECT id FROM users WHERE LOWER(client_code) = LOWER($1) AND id <> $2 LIMIT 1',
+        [cleanPatch.clientCode, id]
+      );
+      if (dup.rowCount! > 0) throw new Error('CLIENT_CODE_EXISTS');
+    }
+
+    const colMap: Record<string, string> = {
+      clientCode: 'client_code',
+      email: 'email',
+      firstName: 'first_name',
+      lastName: 'last_name',
+      phone: 'phone',
+      country: 'country',
+      address: 'address',
+      passwordHash: 'password_hash',
+      pinHash: 'pin_hash',
+      preferredCurrency: 'preferred_currency',
+      emailVerified: 'email_verified',
+      status: 'status',
+      failedLoginAttempts: 'failed_login_attempts',
+      lockedUntil: 'locked_until',
+    };
+    const sets: string[] = ['updated_at = NOW()'];
+    const vals: unknown[] = [];
+    let idx = 1;
+    for (const [k, v] of Object.entries(cleanPatch)) {
+      if (v !== undefined && colMap[k]) {
+        sets.push(`${colMap[k]} = $${idx++}`);
+        vals.push(v);
+      }
+    }
+    vals.push(id);
+    await pool.query(`UPDATE users SET ${sets.join(', ')} WHERE id = $${idx}`, vals);
+    return this.getUserById(id);
+  }
+
+  async setUserRoles(userId: string, roles: RoleCode[], assignedBy: string | null): Promise<DbUser | null> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const u = s.users.find((x) => x.id === userId);
+        if (!u) return null;
+        u.roles = [...roles];
+        u.updatedAt = new Date().toISOString();
+        return { ...u, roles: [...u.roles] };
+      });
+    }
+    await this.withPgTx(async (client) => {
+      await client.query('DELETE FROM user_roles WHERE user_id = $1', [userId]);
+      for (const code of roles) {
+        const r = await client.query('SELECT id FROM roles WHERE code = $1', [code]);
+        if (r.rowCount! > 0) {
+          await client.query(
+            `INSERT INTO user_roles (user_id, role_id, assigned_by) VALUES ($1,$2,$3)`,
+            [userId, r.rows[0].id, assignedBy]
+          );
+        }
+      }
+      await client.query('UPDATE users SET updated_at = NOW() WHERE id = $1', [userId]);
+    });
+    return this.getUserById(userId);
+  }
+
+  // ---------------------------------------------------------------------------
+  // OTP & SESSIONS
+  // ---------------------------------------------------------------------------
+  async createOtpCode(input: {
+    userId: string | null;
+    email: string;
+    purpose: 'email_verification' | 'password_reset';
+    codeHash: string;
+    expiresAt: string;
+    maxAttempts?: number;
+  }): Promise<DbOtpCode> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const otp: DbOtpCode = {
+          id: crypto.randomUUID(),
+          userId: input.userId,
+          email: input.email.toLowerCase(),
+          purpose: input.purpose,
+          codeHash: input.codeHash,
+          attempts: 0,
+          maxAttempts: input.maxAttempts ?? 5,
+          expiresAt: input.expiresAt,
+          consumedAt: null,
+          createdAt: now,
+        };
+        s.otpCodes.push(otp);
+        return { ...otp };
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `INSERT INTO otp_codes (user_id, email, purpose, code_hash, max_attempts, expires_at)
+       VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+      [input.userId, input.email.toLowerCase(), input.purpose, input.codeHash, input.maxAttempts ?? 5, input.expiresAt]
+    );
+    const r = res.rows[0];
+    return {
+      id: r.id,
+      userId: r.user_id,
+      email: r.email,
+      purpose: r.purpose,
+      codeHash: r.code_hash,
+      attempts: r.attempts,
+      maxAttempts: r.max_attempts,
+      expiresAt: new Date(r.expires_at).toISOString(),
+      consumedAt: r.consumed_at ? new Date(r.consumed_at).toISOString() : null,
+      createdAt: new Date(r.created_at).toISOString(),
+    };
+  }
+
+  async getLatestOtp(userId: string, purpose: 'email_verification' | 'password_reset'): Promise<DbOtpCode | null> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const matches = s.otpCodes
+          .filter((o) => o.userId === userId && o.purpose === purpose && !o.consumedAt)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        return matches[0] ? { ...matches[0] } : null;
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `SELECT * FROM otp_codes WHERE user_id = $1 AND purpose = $2 AND consumed_at IS NULL ORDER BY created_at DESC LIMIT 1`,
+      [userId, purpose]
+    );
+    if (res.rowCount === 0) return null;
+    const r = res.rows[0];
+    return {
+      id: r.id,
+      userId: r.user_id,
+      email: r.email,
+      purpose: r.purpose,
+      codeHash: r.code_hash,
+      attempts: r.attempts,
+      maxAttempts: r.max_attempts,
+      expiresAt: new Date(r.expires_at).toISOString(),
+      consumedAt: null,
+      createdAt: new Date(r.created_at).toISOString(),
+    };
+  }
+
+  async getLatestOtpByEmail(email: string, purpose: 'email_verification' | 'password_reset'): Promise<DbOtpCode | null> {
+    const clean = email.trim().toLowerCase();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const matches = s.otpCodes
+          .filter((o) => o.email.toLowerCase() === clean && o.purpose === purpose && !o.consumedAt)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        return matches[0] ? { ...matches[0] } : null;
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `SELECT * FROM otp_codes WHERE LOWER(email) = LOWER($1) AND purpose = $2 AND consumed_at IS NULL ORDER BY created_at DESC LIMIT 1`,
+      [clean, purpose]
+    );
+    if (res.rowCount === 0) return null;
+    const r = res.rows[0];
+    return {
+      id: r.id,
+      userId: r.user_id,
+      email: r.email,
+      purpose: r.purpose,
+      codeHash: r.code_hash,
+      attempts: r.attempts,
+      maxAttempts: r.max_attempts,
+      expiresAt: new Date(r.expires_at).toISOString(),
+      consumedAt: null,
+      createdAt: new Date(r.created_at).toISOString(),
+    };
+  }
+
+  async incrementOtpAttempts(otpId: string): Promise<number> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const o = s.otpCodes.find((x) => x.id === otpId);
+        if (!o) return 99;
+        o.attempts += 1;
+        return o.attempts;
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `UPDATE otp_codes SET attempts = attempts + 1 WHERE id = $1 RETURNING attempts`,
+      [otpId]
+    );
+    return res.rows[0]?.attempts ?? 99;
+  }
+
+  async consumeOtp(otpId: string): Promise<void> {
+    if (!isPostgresConfigured) {
+      await this.withLocalLock((s) => {
+        const o = s.otpCodes.find((x) => x.id === otpId);
+        if (o) o.consumedAt = new Date().toISOString();
+      });
+      return;
+    }
+    const pool = await this.getPool();
+    await pool.query(`UPDATE otp_codes SET consumed_at = NOW() WHERE id = $1`, [otpId]);
+  }
+
+  async createSession(input: {
+    userId: string;
+    tokenHash: string;
+    csrfToken: string;
+    ipAddress: string;
+    userAgent: string;
+    expiresAt: string;
+  }): Promise<DbSession> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const sess: DbSession = {
+          id: crypto.randomUUID(),
+          ...input,
+          revokedAt: null,
+          createdAt: now,
+        };
+        s.sessions.push(sess);
+        return { ...sess };
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `INSERT INTO sessions (user_id, token_hash, csrf_token, ip_address, user_agent, expires_at)
+       VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+      [input.userId, input.tokenHash, input.csrfToken, input.ipAddress, input.userAgent, input.expiresAt]
+    );
+    const r = res.rows[0];
+    return {
+      id: r.id,
+      userId: r.user_id,
+      tokenHash: r.token_hash,
+      csrfToken: r.csrf_token,
+      ipAddress: r.ip_address,
+      userAgent: r.user_agent,
+      expiresAt: new Date(r.expires_at).toISOString(),
+      revokedAt: null,
+      createdAt: new Date(r.created_at).toISOString(),
+    };
+  }
+
+  async getSessionByTokenHash(tokenHash: string): Promise<DbSession | null> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const found = s.sessions.find((x) => x.tokenHash === tokenHash && !x.revokedAt);
+        return found ? { ...found } : null;
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `SELECT * FROM sessions WHERE token_hash = $1 AND revoked_at IS NULL LIMIT 1`,
+      [tokenHash]
+    );
+    if (res.rowCount === 0) return null;
+    const r = res.rows[0];
+    return {
+      id: r.id,
+      userId: r.user_id,
+      tokenHash: r.token_hash,
+      csrfToken: r.csrf_token,
+      ipAddress: r.ip_address,
+      userAgent: r.user_agent,
+      expiresAt: new Date(r.expires_at).toISOString(),
+      revokedAt: null,
+      createdAt: new Date(r.created_at).toISOString(),
+    };
+  }
+
+  async listUserSessions(userId: string): Promise<DbSession[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        s.sessions
+          .filter((x) => x.userId === userId && !x.revokedAt)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `SELECT * FROM sessions WHERE user_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC`,
+      [userId]
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      userId: r.user_id,
+      tokenHash: r.token_hash,
+      csrfToken: r.csrf_token,
+      ipAddress: r.ip_address,
+      userAgent: r.user_agent,
+      expiresAt: new Date(r.expires_at).toISOString(),
+      revokedAt: null,
+      createdAt: new Date(r.created_at).toISOString(),
+    }));
+  }
+
+  async revokeSession(sessionId: string): Promise<void> {
+    if (!isPostgresConfigured) {
+      await this.withLocalLock((s) => {
+        const found = s.sessions.find((x) => x.id === sessionId);
+        if (found) found.revokedAt = new Date().toISOString();
+      });
+      return;
+    }
+    const pool = await this.getPool();
+    await pool.query(`UPDATE sessions SET revoked_at = NOW() WHERE id = $1`, [sessionId]);
+  }
+
+  async revokeOtherSessions(userId: string, currentSessionId: string): Promise<void> {
+    if (!isPostgresConfigured) {
+      await this.withLocalLock((s) => {
+        const now = new Date().toISOString();
+        for (const sess of s.sessions) {
+          if (sess.userId === userId && sess.id !== currentSessionId && !sess.revokedAt) {
+            sess.revokedAt = now;
+          }
+        }
+      });
+      return;
+    }
+    const pool = await this.getPool();
+    await pool.query(
+      `UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL`,
+      [userId, currentSessionId]
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // ACCOUNTS
+  // ---------------------------------------------------------------------------
+  private mapPgAccount(r: any): DbAccount {
+    return {
+      id: r.id,
+      userId: r.user_id,
+      accountNumber: r.account_number,
+      ibanSim: r.iban_sim,
+      accountType: r.account_type,
+      currency: r.currency,
+      label: r.label,
+      status: r.status,
+      availableBalanceCents: Number(r.available_balance_cents || 0),
+      ledgerBalanceCents: Number(r.ledger_balance_cents || 0),
+      createdAt: new Date(r.created_at).toISOString(),
+      updatedAt: new Date(r.updated_at).toISOString(),
+    };
+  }
+
+  async createAccount(input: {
+    userId: string;
+    accountNumber: string;
+    ibanSim: string;
+    accountType: DbAccount['accountType'];
+    currency: CurrencyCode;
+    label: string;
+    initialBalanceCents?: number;
+  }): Promise<DbAccount> {
+    const initial = Math.max(0, Math.round(input.initialBalanceCents || 0));
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const acc: DbAccount = {
+          id: crypto.randomUUID(),
+          userId: input.userId,
+          accountNumber: input.accountNumber,
+          ibanSim: input.ibanSim,
+          accountType: input.accountType,
+          currency: input.currency,
+          label: input.label,
+          status: 'active',
+          availableBalanceCents: initial,
+          ledgerBalanceCents: initial,
+          createdAt: now,
+          updatedAt: now,
+        };
+        s.accounts.push(acc);
+        return { ...acc };
+      });
+    }
+
+    return this.withPgTx(async (client) => {
+      const res = await client.query(
+        `INSERT INTO accounts (user_id, account_number, iban_sim, account_type, currency, label, status)
+         VALUES ($1,$2,$3,$4,$5,$6,'active') RETURNING *`,
+        [input.userId, input.accountNumber, input.ibanSim, input.accountType, input.currency, input.label]
+      );
+      const a = res.rows[0];
+      await client.query(
+        `INSERT INTO account_balances (account_id, available_balance_cents, ledger_balance_cents)
+         VALUES ($1,$2,$2)`,
+        [a.id, initial]
+      );
+      return this.mapPgAccount({
+        ...a,
+        available_balance_cents: initial,
+        ledger_balance_cents: initial,
+      });
+    });
+  }
+
+  async listUserAccounts(userId: string): Promise<DbAccount[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        s.accounts
+          .filter((a) => a.userId === userId)
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+          .map((a) => ({ ...a }))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `SELECT a.*, b.available_balance_cents, b.ledger_balance_cents
+       FROM accounts a JOIN account_balances b ON b.account_id = a.id
+       WHERE a.user_id = $1 ORDER BY a.created_at ASC`,
+      [userId]
+    );
+    return res.rows.map((r) => this.mapPgAccount(r));
+  }
+
+  async listAllAccounts(): Promise<DbAccount[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        [...s.accounts]
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .map((a) => ({ ...a }))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `SELECT a.*, b.available_balance_cents, b.ledger_balance_cents
+       FROM accounts a JOIN account_balances b ON b.account_id = a.id
+       ORDER BY a.created_at DESC`
+    );
+    return res.rows.map((r) => this.mapPgAccount(r));
+  }
+
+  async getAccountById(id: string): Promise<DbAccount | null> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const a = s.accounts.find((x) => x.id === id);
+        return a ? { ...a } : null;
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `SELECT a.*, b.available_balance_cents, b.ledger_balance_cents
+       FROM accounts a JOIN account_balances b ON b.account_id = a.id
+       WHERE a.id = $1 LIMIT 1`,
+      [id]
+    );
+    return res.rowCount ? this.mapPgAccount(res.rows[0]) : null;
+  }
+
+  async updateAccount(
+    id: string,
+    patch: Partial<Pick<DbAccount, 'label' | 'accountType' | 'status'>>
+  ): Promise<DbAccount | null> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const a = s.accounts.find((x) => x.id === id);
+        if (!a) return null;
+        Object.assign(a, patch, { updatedAt: now });
+        return { ...a };
+      });
+    }
+    const sets: string[] = ['updated_at = NOW()'];
+    const vals: unknown[] = [];
+    let idx = 1;
+    if (patch.label !== undefined) {
+      sets.push(`label = $${idx++}`);
+      vals.push(patch.label);
+    }
+    if (patch.accountType !== undefined) {
+      sets.push(`account_type = $${idx++}`);
+      vals.push(patch.accountType);
+    }
+    if (patch.status !== undefined) {
+      sets.push(`status = $${idx++}`);
+      vals.push(patch.status);
+    }
+    vals.push(id);
+    const pool = await this.getPool();
+    await pool.query(`UPDATE accounts SET ${sets.join(', ')} WHERE id = $${idx}`, vals);
+    return this.getAccountById(id);
+  }
+
+  // ---------------------------------------------------------------------------
+  // CARDS
+  // ---------------------------------------------------------------------------
+  private mapPgCard(r: any): DbCard {
+    return {
+      id: r.id,
+      userId: r.user_id,
+      accountId: r.account_id,
+      cardUid: r.card_uid,
+      maskedPanSim: r.masked_pan_sim,
+      cardType: r.card_type,
+      tierLabel: r.tier_label,
+      holderName: r.holder_name,
+      expirySim: r.expiry_sim,
+      dailyLimitCents: Number(r.daily_limit_cents),
+      monthlyLimitCents: Number(r.monthly_limit_cents),
+      status: r.status,
+      replacedFromCardId: r.replaced_from_card_id,
+      createdAt: new Date(r.created_at).toISOString(),
+      updatedAt: new Date(r.updated_at).toISOString(),
+    };
+  }
+
+  async createCard(input: Omit<DbCard, 'id' | 'createdAt' | 'updatedAt'>): Promise<DbCard> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const card: DbCard = {
+          id: crypto.randomUUID(),
+          ...input,
+          createdAt: now,
+          updatedAt: now,
+        };
+        s.cards.push(card);
+        return { ...card };
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `INSERT INTO cards (user_id, account_id, card_uid, masked_pan_sim, card_type, tier_label, holder_name, expiry_sim, daily_limit_cents, monthly_limit_cents, status, replaced_from_card_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+      [
+        input.userId,
+        input.accountId,
+        input.cardUid,
+        input.maskedPanSim,
+        input.cardType,
+        input.tierLabel,
+        input.holderName,
+        input.expirySim,
+        input.dailyLimitCents,
+        input.monthlyLimitCents,
+        input.status,
+        input.replacedFromCardId,
+      ]
+    );
+    return this.mapPgCard(res.rows[0]);
+  }
+
+  async listUserCards(userId: string): Promise<DbCard[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        s.cards
+          .filter((c) => c.userId === userId)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .map((c) => ({ ...c }))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM cards WHERE user_id = $1 ORDER BY created_at DESC', [userId]);
+    return res.rows.map((r) => this.mapPgCard(r));
+  }
+
+  async listAllCards(): Promise<DbCard[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        [...s.cards].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((c) => ({ ...c }))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM cards ORDER BY created_at DESC');
+    return res.rows.map((r) => this.mapPgCard(r));
+  }
+
+  async getCardById(id: string): Promise<DbCard | null> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const c = s.cards.find((x) => x.id === id);
+        return c ? { ...c } : null;
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM cards WHERE id = $1 LIMIT 1', [id]);
+    return res.rowCount ? this.mapPgCard(res.rows[0]) : null;
+  }
+
+  async updateCard(
+    id: string,
+    patch: Partial<Pick<DbCard, 'status' | 'dailyLimitCents' | 'monthlyLimitCents'>>
+  ): Promise<DbCard | null> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const c = s.cards.find((x) => x.id === id);
+        if (!c) return null;
+        Object.assign(c, patch, { updatedAt: now });
+        return { ...c };
+      });
+    }
+    const sets: string[] = ['updated_at = NOW()'];
+    const vals: unknown[] = [];
+    let idx = 1;
+    if (patch.status !== undefined) {
+      sets.push(`status = $${idx++}`);
+      vals.push(patch.status);
+    }
+    if (patch.dailyLimitCents !== undefined) {
+      sets.push(`daily_limit_cents = $${idx++}`);
+      vals.push(patch.dailyLimitCents);
+    }
+    if (patch.monthlyLimitCents !== undefined) {
+      sets.push(`monthly_limit_cents = $${idx++}`);
+      vals.push(patch.monthlyLimitCents);
+    }
+    vals.push(id);
+    const pool = await this.getPool();
+    const res = await pool.query(`UPDATE cards SET ${sets.join(', ')} WHERE id = $${idx} RETURNING *`, vals);
+    return res.rowCount ? this.mapPgCard(res.rows[0]) : null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // BENEFICIARIES
+  // ---------------------------------------------------------------------------
+  private mapPgBeneficiary(r: any): DbBeneficiary {
+    return {
+      id: r.id,
+      userId: r.user_id,
+      name: r.name,
+      bankName: r.bank_name,
+      country: r.country,
+      accountRefSim: r.account_ref_sim,
+      currency: r.currency,
+      notes: r.notes,
+      createdAt: new Date(r.created_at).toISOString(),
+      updatedAt: new Date(r.updated_at).toISOString(),
+    };
+  }
+
+  async createBeneficiary(input: Omit<DbBeneficiary, 'id' | 'createdAt' | 'updatedAt'>): Promise<DbBeneficiary> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const b: DbBeneficiary = { id: crypto.randomUUID(), ...input, createdAt: now, updatedAt: now };
+        s.beneficiaries.push(b);
+        return { ...b };
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `INSERT INTO beneficiaries (user_id, name, bank_name, country, account_ref_sim, currency, notes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+      [input.userId, input.name, input.bankName, input.country, input.accountRefSim, input.currency, input.notes]
+    );
+    return this.mapPgBeneficiary(res.rows[0]);
+  }
+
+  async listUserBeneficiaries(userId: string): Promise<DbBeneficiary[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        s.beneficiaries
+          .filter((b) => b.userId === userId)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .map((b) => ({ ...b }))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM beneficiaries WHERE user_id = $1 ORDER BY created_at DESC', [userId]);
+    return res.rows.map((r) => this.mapPgBeneficiary(r));
+  }
+
+  async getBeneficiaryById(id: string): Promise<DbBeneficiary | null> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const b = s.beneficiaries.find((x) => x.id === id);
+        return b ? { ...b } : null;
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM beneficiaries WHERE id = $1 LIMIT 1', [id]);
+    return res.rowCount ? this.mapPgBeneficiary(res.rows[0]) : null;
+  }
+
+  async updateBeneficiary(
+    id: string,
+    userId: string,
+    patch: Partial<Pick<DbBeneficiary, 'name' | 'bankName' | 'country' | 'accountRefSim' | 'currency' | 'notes'>>
+  ): Promise<DbBeneficiary | null> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const b = s.beneficiaries.find((x) => x.id === id && x.userId === userId);
+        if (!b) return null;
+        Object.assign(b, patch, { updatedAt: now });
+        return { ...b };
+      });
+    }
+    const colMap: Record<string, string> = {
+      name: 'name',
+      bankName: 'bank_name',
+      country: 'country',
+      accountRefSim: 'account_ref_sim',
+      currency: 'currency',
+      notes: 'notes',
+    };
+    const sets: string[] = ['updated_at = NOW()'];
+    const vals: unknown[] = [];
+    let idx = 1;
+    for (const [k, v] of Object.entries(patch)) {
+      if (v !== undefined && colMap[k]) {
+        sets.push(`${colMap[k]} = $${idx++}`);
+        vals.push(v);
+      }
+    }
+    vals.push(id, userId);
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `UPDATE beneficiaries SET ${sets.join(', ')} WHERE id = $${idx++} AND user_id = $${idx} RETURNING *`,
+      vals
+    );
+    return res.rowCount ? this.mapPgBeneficiary(res.rows[0]) : null;
+  }
+
+  async deleteBeneficiary(id: string, userId: string): Promise<boolean> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const idx = s.beneficiaries.findIndex((x) => x.id === id && x.userId === userId);
+        if (idx === -1) return false;
+        s.beneficiaries.splice(idx, 1);
+        return true;
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('DELETE FROM beneficiaries WHERE id = $1 AND user_id = $2', [id, userId]);
+    return res.rowCount! > 0;
+  }
+
+  // ---------------------------------------------------------------------------
+  // ATOMIC TRANSACTION ENGINE
+  // ---------------------------------------------------------------------------
+  private mapPgTx(r: any): DbTransaction {
+    return {
+      id: r.id,
+      reference: r.reference,
+      userId: r.user_id,
+      fromAccountId: r.from_account_id,
+      toAccountId: r.to_account_id,
+      beneficiaryId: r.beneficiary_id,
+      cardId: r.card_id,
+      operationType: r.operation_type,
+      amountCents: Number(r.amount_cents),
+      currency: r.currency,
+      exchangeRate: Number(r.exchange_rate),
+      convertedAmountCents: Number(r.converted_amount_cents),
+      targetCurrency: r.target_currency,
+      description: r.description,
+      status: r.status,
+      reviewedBy: r.reviewed_by,
+      reviewNote: r.review_note || '',
+      reversedByTxId: r.reversed_by_tx_id,
+      createdAt: new Date(r.created_at).toISOString(),
+      updatedAt: new Date(r.updated_at).toISOString(),
+    };
+  }
+
+  async executeAtomicTransaction(input: {
+    reference: string;
+    userId: string;
+    fromAccountId?: string | null;
+    toAccountId?: string | null;
+    beneficiaryId?: string | null;
+    cardId?: string | null;
+    operationType: DbTransaction['operationType'];
+    amountCents: number;
+    currency: CurrencyCode;
+    description: string;
+    forcePending?: boolean;
+    reviewedBy?: string | null;
+    reviewNote?: string;
+    adminDirection?: 'credit' | 'debit';
+  }): Promise<DbTransaction> {
+    if (input.amountCents <= 0 || !Number.isInteger(input.amountCents)) {
+      throw new Error('INVALID_AMOUNT');
+    }
+
+    const settings = await this.getSystemSettings();
+    const eurEquiv = (input.amountCents / 100) * (CURRENCIES[input.currency]?.rateToEur ?? 1);
+    const shouldHoldPending =
+      input.operationType !== 'admin_adjustment' &&
+      input.operationType !== 'regularization' &&
+      input.operationType !== 'financing_disbursement' &&
+      (Boolean(input.forcePending) || eurEquiv > settings.pendingTxThresholdEur);
+
+    const status: DbTransaction['status'] = shouldHoldPending ? 'pending' : 'completed';
+
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const now = new Date().toISOString();
+        const fromAcc = input.fromAccountId ? s.accounts.find((a) => a.id === input.fromAccountId) : null;
+        const toAcc = input.toAccountId ? s.accounts.find((a) => a.id === input.toAccountId) : null;
+
+        if (input.fromAccountId && (!fromAcc || fromAcc.status !== 'active')) {
+          throw new Error('SOURCE_ACCOUNT_UNAVAILABLE');
+        }
+        if (input.toAccountId && (!toAcc || toAcc.status !== 'active')) {
+          throw new Error('TARGET_ACCOUNT_UNAVAILABLE');
+        }
+
+        const targetCurrency: CurrencyCode = toAcc ? toAcc.currency : input.currency;
+        const { rate, convertedCents } = convertCents(input.amountCents, input.currency, targetCurrency);
+
+        if (input.operationType === 'admin_adjustment') {
+          if (!toAcc && !fromAcc) throw new Error('ACCOUNT_REQUIRED');
+          const target = toAcc || fromAcc!;
+          if (input.adminDirection === 'debit') {
+            if (target.availableBalanceCents < input.amountCents) throw new Error('INSUFFICIENT_FUNDS');
+            target.availableBalanceCents -= input.amountCents;
+            target.ledgerBalanceCents -= input.amountCents;
+          } else {
+            target.availableBalanceCents += input.amountCents;
+            target.ledgerBalanceCents += input.amountCents;
+          }
+          target.updatedAt = now;
+        } else {
+          // Debit source if present
+          if (fromAcc) {
+            if (fromAcc.availableBalanceCents < input.amountCents) {
+              throw new Error('INSUFFICIENT_FUNDS');
+            }
+            fromAcc.availableBalanceCents -= input.amountCents;
+            if (!shouldHoldPending) {
+              fromAcc.ledgerBalanceCents -= input.amountCents;
+            }
+            fromAcc.updatedAt = now;
+          }
+          // Credit target if present
+          if (toAcc) {
+            if (shouldHoldPending) {
+              toAcc.ledgerBalanceCents += convertedCents;
+            } else {
+              toAcc.availableBalanceCents += convertedCents;
+              toAcc.ledgerBalanceCents += convertedCents;
+            }
+            toAcc.updatedAt = now;
+          }
+        }
+
+        const tx: DbTransaction = {
+          id: crypto.randomUUID(),
+          reference: input.reference,
+          userId: input.userId,
+          fromAccountId: input.fromAccountId || null,
+          toAccountId: input.toAccountId || null,
+          beneficiaryId: input.beneficiaryId || null,
+          cardId: input.cardId || null,
+          operationType: input.operationType,
+          amountCents: input.amountCents,
+          currency: input.currency,
+          exchangeRate: rate,
+          convertedAmountCents: convertedCents,
+          targetCurrency,
+          description: input.description,
+          status,
+          reviewedBy: input.reviewedBy || null,
+          reviewNote: input.reviewNote || '',
+          reversedByTxId: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        s.transactions.push(tx);
+        return { ...tx };
+      });
+    }
+
+    return this.withPgTx(async (client) => {
+      // Lock involved accounts in deterministic UUID order to prevent deadlocks
+      const lockIds = [input.fromAccountId, input.toAccountId]
+        .filter((x): x is string => Boolean(x))
+        .sort();
+
+      const accMap = new Map<string, { status: string; currency: CurrencyCode; avail: number; ledger: number }>();
+      for (const accId of lockIds) {
+        const res = await client.query(
+          `SELECT a.id, a.status, a.currency, b.available_balance_cents, b.ledger_balance_cents
+           FROM accounts a JOIN account_balances b ON b.account_id = a.id
+           WHERE a.id = $1 FOR UPDATE`,
+          [accId]
+        );
+        if (res.rowCount === 0) throw new Error('ACCOUNT_NOT_FOUND');
+        const row = res.rows[0];
+        accMap.set(accId, {
+          status: row.status,
+          currency: row.currency as CurrencyCode,
+          avail: Number(row.available_balance_cents),
+          ledger: Number(row.ledger_balance_cents),
+        });
+      }
+
+      const fromAcc = input.fromAccountId ? accMap.get(input.fromAccountId) : undefined;
+      const toAcc = input.toAccountId ? accMap.get(input.toAccountId) : undefined;
+
+      if (input.fromAccountId && (!fromAcc || fromAcc.status !== 'active')) {
+        throw new Error('SOURCE_ACCOUNT_UNAVAILABLE');
+      }
+      if (input.toAccountId && (!toAcc || toAcc.status !== 'active')) {
+        throw new Error('TARGET_ACCOUNT_UNAVAILABLE');
+      }
+
+      const targetCurrency: CurrencyCode = toAcc ? toAcc.currency : input.currency;
+      const { rate, convertedCents } = convertCents(input.amountCents, input.currency, targetCurrency);
+
+      if (input.operationType === 'admin_adjustment') {
+        const targetId = input.toAccountId || input.fromAccountId;
+        const target = targetId ? accMap.get(targetId) : undefined;
+        if (!targetId || !target) throw new Error('ACCOUNT_REQUIRED');
+        if (input.adminDirection === 'debit') {
+          if (target.avail < input.amountCents) throw new Error('INSUFFICIENT_FUNDS');
+          await client.query(
+            `UPDATE account_balances SET available_balance_cents = available_balance_cents - $1, ledger_balance_cents = ledger_balance_cents - $1, updated_at = NOW() WHERE account_id = $2`,
+            [input.amountCents, targetId]
+          );
+        } else {
+          await client.query(
+            `UPDATE account_balances SET available_balance_cents = available_balance_cents + $1, ledger_balance_cents = ledger_balance_cents + $1, updated_at = NOW() WHERE account_id = $2`,
+            [input.amountCents, targetId]
+          );
+        }
+      } else {
+        if (input.fromAccountId && fromAcc) {
+          if (fromAcc.avail < input.amountCents) throw new Error('INSUFFICIENT_FUNDS');
+          await client.query(
+            `UPDATE account_balances
+             SET available_balance_cents = available_balance_cents - $1,
+                 ledger_balance_cents = ledger_balance_cents - $2,
+                 updated_at = NOW()
+             WHERE account_id = $3`,
+            [input.amountCents, shouldHoldPending ? 0 : input.amountCents, input.fromAccountId]
+          );
+        }
+        if (input.toAccountId && toAcc) {
+          await client.query(
+            `UPDATE account_balances
+             SET available_balance_cents = available_balance_cents + $1,
+                 ledger_balance_cents = ledger_balance_cents + $2,
+                 updated_at = NOW()
+             WHERE account_id = $3`,
+            [shouldHoldPending ? 0 : convertedCents, convertedCents, input.toAccountId]
+          );
+        }
+      }
+
+      const ins = await client.query(
+        `INSERT INTO transactions (reference, user_id, from_account_id, to_account_id, beneficiary_id, card_id, operation_type, amount_cents, currency, exchange_rate, converted_amount_cents, target_currency, description, status, reviewed_by, review_note)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
+        [
+          input.reference,
+          input.userId,
+          input.fromAccountId || null,
+          input.toAccountId || null,
+          input.beneficiaryId || null,
+          input.cardId || null,
+          input.operationType,
+          input.amountCents,
+          input.currency,
+          rate,
+          convertedCents,
+          targetCurrency,
+          input.description,
+          status,
+          input.reviewedBy || null,
+          input.reviewNote || '',
+        ]
+      );
+      return this.mapPgTx(ins.rows[0]);
+    });
+  }
+
+  async resolvePendingTransaction(
+    txId: string,
+    decision: 'approve' | 'reject' | 'cancel',
+    adminUserId: string,
+    reviewNote: string
+  ): Promise<DbTransaction> {
+    const nextStatus: DbTransaction['status'] =
+      decision === 'approve' ? 'completed' : decision === 'reject' ? 'rejected' : 'cancelled';
+
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const tx = s.transactions.find((t) => t.id === txId);
+        if (!tx) throw new Error('TX_NOT_FOUND');
+        if (tx.status !== 'pending' && tx.status !== 'processing') {
+          throw new Error('TX_ALREADY_FINALIZED');
+        }
+        const now = new Date().toISOString();
+        const fromAcc = tx.fromAccountId ? s.accounts.find((a) => a.id === tx.fromAccountId) : null;
+        const toAcc = tx.toAccountId ? s.accounts.find((a) => a.id === tx.toAccountId) : null;
+
+        if (decision === 'approve') {
+          if (fromAcc) {
+            fromAcc.ledgerBalanceCents = Math.max(0, fromAcc.ledgerBalanceCents - tx.amountCents);
+            fromAcc.updatedAt = now;
+          }
+          if (toAcc) {
+            toAcc.availableBalanceCents += tx.convertedAmountCents;
+            toAcc.updatedAt = now;
+          }
+        } else {
+          if (fromAcc) {
+            fromAcc.availableBalanceCents += tx.amountCents;
+            fromAcc.updatedAt = now;
+          }
+          if (toAcc) {
+            toAcc.ledgerBalanceCents = Math.max(0, toAcc.ledgerBalanceCents - tx.convertedAmountCents);
+            toAcc.updatedAt = now;
+          }
+        }
+
+        tx.status = nextStatus;
+        tx.reviewedBy = adminUserId;
+        tx.reviewNote = reviewNote;
+        tx.updatedAt = now;
+        return { ...tx };
+      });
+    }
+
+    return this.withPgTx(async (client) => {
+      const res = await client.query('SELECT * FROM transactions WHERE id = $1 FOR UPDATE', [txId]);
+      if (res.rowCount === 0) throw new Error('TX_NOT_FOUND');
+      const tx = res.rows[0];
+      if (tx.status !== 'pending' && tx.status !== 'processing') {
+        throw new Error('TX_ALREADY_FINALIZED');
+      }
+
+      if (decision === 'approve') {
+        if (tx.from_account_id) {
+          await client.query(
+            `UPDATE account_balances SET ledger_balance_cents = GREATEST(0, ledger_balance_cents - $1), updated_at = NOW() WHERE account_id = $2`,
+            [tx.amount_cents, tx.from_account_id]
+          );
+        }
+        if (tx.to_account_id) {
+          await client.query(
+            `UPDATE account_balances SET available_balance_cents = available_balance_cents + $1, updated_at = NOW() WHERE account_id = $2`,
+            [tx.converted_amount_cents, tx.to_account_id]
+          );
+        }
+      } else {
+        if (tx.from_account_id) {
+          await client.query(
+            `UPDATE account_balances SET available_balance_cents = available_balance_cents + $1, updated_at = NOW() WHERE account_id = $2`,
+            [tx.amount_cents, tx.from_account_id]
+          );
+        }
+        if (tx.to_account_id) {
+          await client.query(
+            `UPDATE account_balances SET ledger_balance_cents = GREATEST(0, ledger_balance_cents - $1), updated_at = NOW() WHERE account_id = $2`,
+            [tx.converted_amount_cents, tx.to_account_id]
+          );
+        }
+      }
+
+      const upd = await client.query(
+        `UPDATE transactions SET status = $1, reviewed_by = $2, review_note = $3, updated_at = NOW() WHERE id = $4 RETURNING *`,
+        [nextStatus, adminUserId, reviewNote, txId]
+      );
+      return this.mapPgTx(upd.rows[0]);
+    });
+  }
+
+  async regularizeTransaction(
+    txId: string,
+    adminUserId: string,
+    reference: string,
+    reason: string
+  ): Promise<DbTransaction> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const orig = s.transactions.find((t) => t.id === txId);
+        if (!orig) throw new Error('TX_NOT_FOUND');
+        if (orig.status !== 'completed') throw new Error('ONLY_COMPLETED_CAN_REGULARIZE');
+        if (orig.reversedByTxId) throw new Error('ALREADY_REGULARIZED');
+        const now = new Date().toISOString();
+
+        // Reverse financial movement without deleting original
+        if (orig.fromAccountId) {
+          const fromAcc = s.accounts.find((a) => a.id === orig.fromAccountId);
+          if (fromAcc) {
+            fromAcc.availableBalanceCents += orig.amountCents;
+            fromAcc.ledgerBalanceCents += orig.amountCents;
+            fromAcc.updatedAt = now;
+          }
+        }
+        if (orig.toAccountId) {
+          const toAcc = s.accounts.find((a) => a.id === orig.toAccountId);
+          if (toAcc) {
+            if (toAcc.availableBalanceCents < orig.convertedAmountCents) {
+              throw new Error('TARGET_BALANCE_INSUFFICIENT_FOR_REVERSAL');
+            }
+            toAcc.availableBalanceCents -= orig.convertedAmountCents;
+            toAcc.ledgerBalanceCents -= orig.convertedAmountCents;
+            toAcc.updatedAt = now;
+          }
+        }
+
+        const reg: DbTransaction = {
+          id: crypto.randomUUID(),
+          reference,
+          userId: orig.userId,
+          fromAccountId: orig.toAccountId,
+          toAccountId: orig.fromAccountId,
+          beneficiaryId: null,
+          cardId: null,
+          operationType: 'regularization',
+          amountCents: orig.convertedAmountCents,
+          currency: orig.targetCurrency,
+          exchangeRate: 1,
+          convertedAmountCents: orig.amountCents,
+          targetCurrency: orig.currency,
+          description: `Régularisation de ${orig.reference} : ${reason}`,
+          status: 'completed',
+          reviewedBy: adminUserId,
+          reviewNote: reason,
+          reversedByTxId: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        orig.reversedByTxId = reg.id;
+        orig.updatedAt = now;
+        s.transactions.push(reg);
+        return { ...reg };
+      });
+    }
+
+    return this.withPgTx(async (client) => {
+      const res = await client.query('SELECT * FROM transactions WHERE id = $1 FOR UPDATE', [txId]);
+      if (res.rowCount === 0) throw new Error('TX_NOT_FOUND');
+      const orig = res.rows[0];
+      if (orig.status !== 'completed') throw new Error('ONLY_COMPLETED_CAN_REGULARIZE');
+      if (orig.reversed_by_tx_id) throw new Error('ALREADY_REGULARIZED');
+
+      if (orig.from_account_id) {
+        await client.query(
+          `UPDATE account_balances SET available_balance_cents = available_balance_cents + $1, ledger_balance_cents = ledger_balance_cents + $1, updated_at = NOW() WHERE account_id = $2`,
+          [orig.amount_cents, orig.from_account_id]
+        );
+      }
+      if (orig.to_account_id) {
+        const balRes = await client.query('SELECT available_balance_cents FROM account_balances WHERE account_id = $1 FOR UPDATE', [orig.to_account_id]);
+        if (Number(balRes.rows[0]?.available_balance_cents || 0) < Number(orig.converted_amount_cents)) {
+          throw new Error('TARGET_BALANCE_INSUFFICIENT_FOR_REVERSAL');
+        }
+        await client.query(
+          `UPDATE account_balances SET available_balance_cents = available_balance_cents - $1, ledger_balance_cents = ledger_balance_cents - $1, updated_at = NOW() WHERE account_id = $2`,
+          [orig.converted_amount_cents, orig.to_account_id]
+        );
+      }
+
+      const regRes = await client.query(
+        `INSERT INTO transactions (reference, user_id, from_account_id, to_account_id, operation_type, amount_cents, currency, exchange_rate, converted_amount_cents, target_currency, description, status, reviewed_by, review_note)
+         VALUES ($1,$2,$3,$4,'regularization',$5,$6,1,$7,$8,$9,'completed',$10,$11) RETURNING *`,
+        [
+          reference,
+          orig.user_id,
+          orig.to_account_id,
+          orig.from_account_id,
+          orig.converted_amount_cents,
+          orig.target_currency,
+          orig.amount_cents,
+          orig.currency,
+          `Régularisation de ${orig.reference} : ${reason}`,
+          adminUserId,
+          reason,
+        ]
+      );
+      await client.query('UPDATE transactions SET reversed_by_tx_id = $1, updated_at = NOW() WHERE id = $2', [
+        regRes.rows[0].id,
+        txId,
+      ]);
+      return this.mapPgTx(regRes.rows[0]);
+    });
+  }
+
+  async listUserTransactions(userId: string): Promise<DbTransaction[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const userAccIds = new Set(s.accounts.filter((a) => a.userId === userId).map((a) => a.id));
+        return s.transactions
+          .filter(
+            (t) =>
+              t.userId === userId ||
+              (t.fromAccountId && userAccIds.has(t.fromAccountId)) ||
+              (t.toAccountId && userAccIds.has(t.toAccountId))
+          )
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .map((t) => ({ ...t }));
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `SELECT DISTINCT t.* FROM transactions t
+       LEFT JOIN accounts a1 ON a1.id = t.from_account_id
+       LEFT JOIN accounts a2 ON a2.id = t.to_account_id
+       WHERE t.user_id = $1 OR a1.user_id = $1 OR a2.user_id = $1
+       ORDER BY t.created_at DESC`,
+      [userId]
+    );
+    return res.rows.map((r) => this.mapPgTx(r));
+  }
+
+  async listAllTransactions(): Promise<DbTransaction[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        [...s.transactions].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((t) => ({ ...t }))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM transactions ORDER BY created_at DESC LIMIT 500');
+    return res.rows.map((r) => this.mapPgTx(r));
+  }
+
+  async getTransactionById(id: string): Promise<DbTransaction | null> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const t = s.transactions.find((x) => x.id === id);
+        return t ? { ...t } : null;
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM transactions WHERE id = $1 LIMIT 1', [id]);
+    return res.rowCount ? this.mapPgTx(res.rows[0]) : null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // FINANCING REQUESTS
+  // ---------------------------------------------------------------------------
+  private mapPgFinancing(r: any): DbFinancingRequest {
+    return {
+      id: r.id,
+      reference: r.reference,
+      userId: r.user_id,
+      accountId: r.account_id,
+      amountCents: Number(r.amount_cents),
+      currency: r.currency,
+      durationMonths: Number(r.duration_months),
+      purpose: r.purpose,
+      employmentInfo: r.employment_info,
+      monthlyIncomeCents: Number(r.monthly_income_cents),
+      status: r.status,
+      adminComment: r.admin_comment || '',
+      reviewedBy: r.reviewed_by,
+      createdAt: new Date(r.created_at).toISOString(),
+      updatedAt: new Date(r.updated_at).toISOString(),
+    };
+  }
+
+  async createFinancingRequest(
+    input: Omit<DbFinancingRequest, 'id' | 'adminComment' | 'reviewedBy' | 'createdAt' | 'updatedAt'>
+  ): Promise<DbFinancingRequest> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const fr: DbFinancingRequest = {
+          id: crypto.randomUUID(),
+          ...input,
+          adminComment: '',
+          reviewedBy: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        s.financingRequests.push(fr);
+        return { ...fr };
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `INSERT INTO financing_requests (reference, user_id, account_id, amount_cents, currency, duration_months, purpose, employment_info, monthly_income_cents, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+      [
+        input.reference,
+        input.userId,
+        input.accountId,
+        input.amountCents,
+        input.currency,
+        input.durationMonths,
+        input.purpose,
+        input.employmentInfo,
+        input.monthlyIncomeCents,
+        input.status,
+      ]
+    );
+    return this.mapPgFinancing(res.rows[0]);
+  }
+
+  async listUserFinancing(userId: string): Promise<DbFinancingRequest[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        s.financingRequests
+          .filter((f) => f.userId === userId)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .map((f) => ({ ...f }))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      'SELECT * FROM financing_requests WHERE user_id = $1 ORDER BY created_at DESC',
+      [userId]
+    );
+    return res.rows.map((r) => this.mapPgFinancing(r));
+  }
+
+  async listAllFinancing(): Promise<DbFinancingRequest[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        [...s.financingRequests].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((f) => ({ ...f }))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM financing_requests ORDER BY created_at DESC');
+    return res.rows.map((r) => this.mapPgFinancing(r));
+  }
+
+  async getFinancingById(id: string): Promise<DbFinancingRequest | null> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const f = s.financingRequests.find((x) => x.id === id);
+        return f ? { ...f } : null;
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM financing_requests WHERE id = $1 LIMIT 1', [id]);
+    return res.rowCount ? this.mapPgFinancing(res.rows[0]) : null;
+  }
+
+  async updateFinancingRequest(
+    id: string,
+    patch: Partial<Pick<DbFinancingRequest, 'status' | 'adminComment' | 'reviewedBy'>>
+  ): Promise<DbFinancingRequest | null> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const f = s.financingRequests.find((x) => x.id === id);
+        if (!f) return null;
+        Object.assign(f, patch, { updatedAt: now });
+        return { ...f };
+      });
+    }
+    const sets: string[] = ['updated_at = NOW()'];
+    const vals: unknown[] = [];
+    let idx = 1;
+    if (patch.status !== undefined) {
+      sets.push(`status = $${idx++}`);
+      vals.push(patch.status);
+    }
+    if (patch.adminComment !== undefined) {
+      sets.push(`admin_comment = $${idx++}`);
+      vals.push(patch.adminComment);
+    }
+    if (patch.reviewedBy !== undefined) {
+      sets.push(`reviewed_by = $${idx++}`);
+      vals.push(patch.reviewedBy);
+    }
+    vals.push(id);
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `UPDATE financing_requests SET ${sets.join(', ')} WHERE id = $${idx} RETURNING *`,
+      vals
+    );
+    return res.rowCount ? this.mapPgFinancing(res.rows[0]) : null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // NOTIFICATIONS, DOCUMENTS & SUPPORT TICKETS
+  // ---------------------------------------------------------------------------
+  async createNotification(input: {
+    userId: string;
+    category: string;
+    title: string;
+    message: string;
+    emailSent?: boolean;
+  }): Promise<DbNotification> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const n: DbNotification = {
+          id: crypto.randomUUID(),
+          userId: input.userId,
+          category: input.category,
+          title: input.title,
+          message: input.message,
+          isRead: false,
+          emailSent: Boolean(input.emailSent),
+          createdAt: now,
+        };
+        s.notifications.push(n);
+        return { ...n };
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `INSERT INTO notifications (user_id, category, title, message, email_sent) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+      [input.userId, input.category, input.title, input.message, Boolean(input.emailSent)]
+    );
+    const r = res.rows[0];
+    return {
+      id: r.id,
+      userId: r.user_id,
+      category: r.category,
+      title: r.title,
+      message: r.message,
+      isRead: r.is_read,
+      emailSent: r.email_sent,
+      createdAt: new Date(r.created_at).toISOString(),
+    };
+  }
+
+  async listUserNotifications(userId: string): Promise<DbNotification[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        s.notifications
+          .filter((n) => n.userId === userId)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .slice(0, 100)
+          .map((n) => ({ ...n }))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      'SELECT * FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 100',
+      [userId]
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      userId: r.user_id,
+      category: r.category,
+      title: r.title,
+      message: r.message,
+      isRead: r.is_read,
+      emailSent: r.email_sent,
+      createdAt: new Date(r.created_at).toISOString(),
+    }));
+  }
+
+  async markNotificationRead(id: string, userId: string): Promise<void> {
+    if (!isPostgresConfigured) {
+      await this.withLocalLock((s) => {
+        const n = s.notifications.find((x) => x.id === id && x.userId === userId);
+        if (n) n.isRead = true;
+      });
+      return;
+    }
+    const pool = await this.getPool();
+    await pool.query('UPDATE notifications SET is_read = TRUE WHERE id = $1 AND user_id = $2', [id, userId]);
+  }
+
+  async markAllNotificationsRead(userId: string): Promise<void> {
+    if (!isPostgresConfigured) {
+      await this.withLocalLock((s) => {
+        for (const n of s.notifications) {
+          if (n.userId === userId) n.isRead = true;
+        }
+      });
+      return;
+    }
+    const pool = await this.getPool();
+    await pool.query('UPDATE notifications SET is_read = TRUE WHERE user_id = $1', [userId]);
+  }
+
+  async createDocument(input: Omit<DbDocument, 'id' | 'createdAt'>): Promise<DbDocument> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const d: DbDocument = { id: crypto.randomUUID(), ...input, createdAt: now };
+        s.documents.push(d);
+        return { ...d };
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `INSERT INTO documents (user_id, doc_type, title, reference, metadata_json) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+      [input.userId, input.docType, input.title, input.reference, JSON.stringify(input.metadataJson)]
+    );
+    const r = res.rows[0];
+    return {
+      id: r.id,
+      userId: r.user_id,
+      docType: r.doc_type,
+      title: r.title,
+      reference: r.reference,
+      metadataJson: r.metadata_json,
+      createdAt: new Date(r.created_at).toISOString(),
+    };
+  }
+
+  async listUserDocuments(userId: string): Promise<DbDocument[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        s.documents
+          .filter((d) => d.userId === userId)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .map((d) => ({ ...d }))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM documents WHERE user_id = $1 ORDER BY created_at DESC', [userId]);
+    return res.rows.map((r) => ({
+      id: r.id,
+      userId: r.user_id,
+      docType: r.doc_type,
+      title: r.title,
+      reference: r.reference,
+      metadataJson: r.metadata_json,
+      createdAt: new Date(r.created_at).toISOString(),
+    }));
+  }
+
+  async createSupportTicket(input: Omit<DbSupportTicket, 'id' | 'createdAt'>): Promise<DbSupportTicket> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const t: DbSupportTicket = { id: crypto.randomUUID(), ...input, createdAt: now };
+        s.supportTickets.push(t);
+        return { ...t };
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `INSERT INTO support_tickets (reference, user_id, subject, category, message, zoho_forwarded, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+      [input.reference, input.userId, input.subject, input.category, input.message, input.zohoForwarded, input.status]
+    );
+    const r = res.rows[0];
+    return {
+      id: r.id,
+      reference: r.reference,
+      userId: r.user_id,
+      subject: r.subject,
+      category: r.category,
+      message: r.message,
+      zohoForwarded: r.zoho_forwarded,
+      status: r.status,
+      createdAt: new Date(r.created_at).toISOString(),
+    };
+  }
+
+  async listUserSupportTickets(userId: string): Promise<DbSupportTicket[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        s.supportTickets
+          .filter((t) => t.userId === userId)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .map((t) => ({ ...t }))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM support_tickets WHERE user_id = $1 ORDER BY created_at DESC', [userId]);
+    return res.rows.map((r) => ({
+      id: r.id,
+      reference: r.reference,
+      userId: r.user_id,
+      subject: r.subject,
+      category: r.category,
+      message: r.message,
+      zohoForwarded: r.zoho_forwarded,
+      status: r.status,
+      createdAt: new Date(r.created_at).toISOString(),
+    }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // AUDIT LOGS, ADMIN ACTIONS & SETTINGS
+  // ---------------------------------------------------------------------------
+  async recordAdminAction(input: Omit<DbAdminAction, 'id' | 'createdAt'>): Promise<void> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      await this.withLocalLock((s) => {
+        s.adminActions.push({ id: crypto.randomUUID(), ...input, createdAt: now });
+      });
+      return;
+    }
+    const pool = await this.getPool();
+    await pool.query(
+      `INSERT INTO admin_actions (admin_user_id, target_user_id, action_type, reason, payload_json)
+       VALUES ($1,$2,$3,$4,$5)`,
+      [input.adminUserId, input.targetUserId, input.actionType, input.reason, JSON.stringify(input.payloadJson)]
+    );
+  }
+
+  async listAdminActions(): Promise<DbAdminAction[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        [...s.adminActions].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200)
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM admin_actions ORDER BY created_at DESC LIMIT 200');
+    return res.rows.map((r) => ({
+      id: r.id,
+      adminUserId: r.admin_user_id,
+      targetUserId: r.target_user_id,
+      actionType: r.action_type,
+      reason: r.reason,
+      payloadJson: r.payload_json,
+      createdAt: new Date(r.created_at).toISOString(),
+    }));
+  }
+
+  async recordAuditLog(input: Omit<DbAuditLog, 'id' | 'createdAt'>): Promise<void> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      await this.withLocalLock((s) => {
+        s.auditLogs.push({ id: crypto.randomUUID(), ...input, createdAt: now });
+        if (s.auditLogs.length > 2000) {
+          s.auditLogs = s.auditLogs.slice(-2000);
+        }
+      });
+      return;
+    }
+    const pool = await this.getPool();
+    await pool.query(
+      `INSERT INTO audit_logs (actor_user_id, actor_email, action, operation_type, outcome, ip_address, user_agent, details_json)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [
+        input.actorUserId,
+        input.actorEmail,
+        input.action,
+        input.operationType,
+        input.outcome,
+        input.ipAddress,
+        input.userAgent,
+        JSON.stringify(input.detailsJson),
+      ]
+    );
+  }
+
+  async listAuditLogs(): Promise<DbAuditLog[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        [...s.auditLogs].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 300)
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 300');
+    return res.rows.map((r) => ({
+      id: r.id,
+      actorUserId: r.actor_user_id,
+      actorEmail: r.actor_email,
+      action: r.action,
+      operationType: r.operation_type,
+      outcome: r.outcome,
+      ipAddress: r.ip_address,
+      userAgent: r.user_agent,
+      detailsJson: r.details_json,
+      createdAt: new Date(r.created_at).toISOString(),
+    }));
+  }
+
+  async getSystemSettings(): Promise<SystemSettingsMap> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => ({ ...s.settings }));
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT key, value_json FROM system_settings');
+    const out = { ...DEFAULT_SETTINGS };
+    for (const r of res.rows) {
+      if (r.key === 'pendingTxThresholdEur') out.pendingTxThresholdEur = Number(r.value_json);
+      if (r.key === 'allowNewRegistrations') out.allowNewRegistrations = Boolean(r.value_json);
+      if (r.key === 'simulationNotice') out.simulationNotice = String(r.value_json);
+    }
+    return out;
+  }
+
+  async updateSystemSettings(patch: Partial<SystemSettingsMap>, adminId: string): Promise<SystemSettingsMap> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        s.settings = { ...s.settings, ...patch };
+        return { ...s.settings };
+      });
+    }
+    const pool = await this.getPool();
+    for (const [k, v] of Object.entries(patch)) {
+      if (v !== undefined) {
+        await pool.query(
+          `INSERT INTO system_settings (key, value_json, updated_by, updated_at)
+           VALUES ($1,$2,$3,NOW())
+           ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+          [k, JSON.stringify(v), adminId]
+        );
+      }
+    }
+    return this.getSystemSettings();
+  }
+
+  async exportBackupSnapshot() {
+    const [users, accounts, cards, transactions, financingRequests, auditLogs, adminActions, settings] =
+      await Promise.all([
+        this.listUsers(),
+        this.listAllAccounts(),
+        this.listAllCards(),
+        this.listAllTransactions(),
+        this.listAllFinancing(),
+        this.listAuditLogs(),
+        this.listAdminActions(),
+        this.getSystemSettings(),
+      ]);
+    return {
+      exportedAt: new Date().toISOString(),
+      platform: 'ADOCREDIT BANK (Simulation)',
+      backendMode: this.getBackendMode(),
+      users: users.map(({ passwordHash: _ph, pinHash: _pinh, ...safe }) => safe),
+      accounts,
+      cards,
+      transactions,
+      financingRequests,
+      auditLogs,
+      adminActions,
+      settings,
+    };
+  }
+}
+
+export const bankStore = new BankStore();
