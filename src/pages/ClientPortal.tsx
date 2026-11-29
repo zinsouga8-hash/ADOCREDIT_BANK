@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
@@ -163,6 +164,10 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
   const activeTabTitle = NAV_ITEMS.find((n) => n.id === tab)?.label || 'Tableau de bord';
+  const isClientInactive =
+    user?.status === 'pending_approval' ||
+    user?.status === 'inactive' ||
+    (accounts.length > 0 && accounts.every((a) => a.status !== 'active'));
 
   const handleTabChange = (next: ClientTab) => {
     setTab(next);
@@ -329,6 +334,30 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
             </div>
           ) : (
             <>
+              {isClientInactive && (
+                <div className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#0B1F3A]/25 bg-[#F4F6F9] px-5 py-4 dark:border-slate-700 dark:bg-[#0B1F3A]">
+                  <div className="flex items-start gap-3">
+                    <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-[#0B1F3A] dark:text-white" />
+                    <div className="space-y-0.5 text-sm">
+                      <div className="font-display font-bold text-[#0B1F3A] dark:text-white">
+                        {user?.status === 'pending_approval'
+                          ? 'Dossier en attente d’approbation administrative'
+                          : 'Compte client actuellement inactif'}
+                      </div>
+                      <p className="text-xs leading-relaxed text-[#64748B] dark:text-slate-300">
+                        Vous pouvez consulter vos comptes, préparer un virement ou soumettre une demande de carte ou de financement. La confirmation finale des virements, dépôts et retraits sera débloquée dès l’activation de votre compte.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleTabChange('support')}
+                    className="rounded-lg bg-[#0B1F3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] whitespace-nowrap dark:bg-white dark:text-[#0B1F3A]"
+                  >
+                    Contacter le service clientèle
+                  </button>
+                </div>
+              )}
               {tab === 'dashboard' && (
                 <div className="space-y-8">
                   <div className="flex flex-wrap items-end justify-between gap-4">
@@ -515,13 +544,24 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
                   beneficiaries={beneficiaries}
                   initialBeneficiaryId={preselectedBeneficiary}
                   onRefresh={loadData}
+                  onNavigateSupport={() => handleTabChange('support')}
                 />
               )}
               {tab === 'deposits' && (
-                <DepositWithdrawView mode="deposit" accounts={accounts} onRefresh={loadData} />
+                <DepositWithdrawView
+                  mode="deposit"
+                  accounts={accounts}
+                  onRefresh={loadData}
+                  onNavigateSupport={() => handleTabChange('support')}
+                />
               )}
               {tab === 'withdrawals' && (
-                <DepositWithdrawView mode="withdraw" accounts={accounts} onRefresh={loadData} />
+                <DepositWithdrawView
+                  mode="withdraw"
+                  accounts={accounts}
+                  onRefresh={loadData}
+                  onNavigateSupport={() => handleTabChange('support')}
+                />
               )}
               {tab === 'cards' && (
                 <CardsView

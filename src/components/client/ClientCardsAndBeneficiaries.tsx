@@ -24,9 +24,11 @@ export function CardsView({
   transactions: BankTransaction[];
   onRefresh: () => Promise<void>;
 }) {
-  const activeAccounts = accounts.filter((a) => a.status === 'active');
+  const selectableAccounts = accounts.filter(
+    (a) => a.status !== 'closed' && a.status !== 'rejected' && a.status !== 'suspended'
+  );
   const [showNew, setShowNew] = useState(false);
-  const [accountId, setAccountId] = useState(activeAccounts[0]?.id || '');
+  const [accountId, setAccountId] = useState(selectableAccounts[0]?.id || '');
   const [cardType, setCardType] = useState<CardType>('virtual');
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState('');
@@ -44,7 +46,7 @@ export function CardsView({
     try {
       await apiRequest('/api/client/cards', {
         method: 'POST',
-        body: { accountId: accountId || activeAccounts[0]?.id, cardType },
+        body: { accountId: accountId || selectableAccounts[0]?.id, cardType },
       });
       await onRefresh();
       setShowNew(false);
@@ -141,11 +143,11 @@ export function CardsView({
           <div>
             <label className="mb-1 block text-xs font-semibold">Compte rattaché</label>
             <select
-              value={accountId || activeAccounts[0]?.id || ''}
+              value={accountId || selectableAccounts[0]?.id || ''}
               onChange={(e) => setAccountId(e.target.value)}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
             >
-              {activeAccounts.map((a) => (
+              {selectableAccounts.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.label} ({a.currency})
                 </option>

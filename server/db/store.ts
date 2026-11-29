@@ -18,12 +18,14 @@ import type {
   DbSupportTicket,
   DbTransaction,
   DbUser,
+  OtpPurpose,
   SystemSettingsMap,
 } from './types.ts';
 import {
   CURRENCIES,
   CurrencyCode,
   RoleCode,
+  TransferStage,
   convertCents,
 } from '../../src/shared/banking.ts';
 
@@ -563,7 +565,7 @@ class BankStore {
   async createOtpCode(input: {
     userId: string | null;
     email: string;
-    purpose: 'email_verification' | 'password_reset';
+    purpose: OtpPurpose;
     codeHash: string;
     expiresAt: string;
     maxAttempts?: number;
@@ -608,7 +610,7 @@ class BankStore {
     };
   }
 
-  async getLatestOtp(userId: string, purpose: 'email_verification' | 'password_reset'): Promise<DbOtpCode | null> {
+  async getLatestOtp(userId: string, purpose: OtpPurpose): Promise<DbOtpCode | null> {
     if (!isPostgresConfigured) {
       return this.withLocalLock((s) => {
         const matches = s.otpCodes
@@ -638,7 +640,7 @@ class BankStore {
     };
   }
 
-  async getLatestOtpByEmail(email: string, purpose: 'email_verification' | 'password_reset'): Promise<DbOtpCode | null> {
+  async getLatestOtpByEmail(email: string, purpose: OtpPurpose): Promise<DbOtpCode | null> {
     const clean = email.trim().toLowerCase();
     if (!isPostgresConfigured) {
       return this.withLocalLock((s) => {
@@ -851,8 +853,10 @@ class BankStore {
     currency: CurrencyCode;
     label: string;
     initialBalanceCents?: number;
+    status?: DbAccount['status'];
   }): Promise<DbAccount> {
     const initial = Math.max(0, Math.round(input.initialBalanceCents || 0));
+    const status = input.status ?? 'active';
     const now = new Date().toISOString();
     if (!isPostgresConfigured) {
       return this.withLocalLock((s) => {
@@ -864,7 +868,7 @@ class BankStore {
           accountType: input.accountType,
           currency: input.currency,
           label: input.label,
-          status: 'active',
+          status,
           availableBalanceCents: initial,
           ledgerBalanceCents: initial,
           createdAt: now,
@@ -878,8 +882,8 @@ class BankStore {
     return this.withPgTx(async (client) => {
       const res = await client.query(
         `INSERT INTO accounts (user_id, account_number, iban_sim, account_type, currency, label, status)
-         VALUES ($1,$2,$3,$4,$5,$6,'active') RETURNING *`,
-        [input.userId, input.accountNumber, input.ibanSim, input.accountType, input.currency, input.label]
+         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+        [input.userId, input.accountNumber, input.ibanSim, input.accountType, input.currency, input.label, status]
       );
       const a = res.rows[0];
       await client.query(
@@ -893,6 +897,154 @@ class BankStore {
         ledger_balance_cents: initial,
       });
     });
+  }
+
+  async approveOrRejectRegistration(input: {
+    userId: string;
+    decision: 'approve' | 'reject';
+    adminId: string;
+    reason: string;
+    initialBalanceCents?: number;
+    creditRef?: string;
+  }): Promise<{ user: DbUser; accounts: DbAccount[] }> {
+    const now = new Date().toISOString();
+    const initialCents =
+      input.decision === 'approve' && input.initialBalanceCents && input.initialBalanceCents > 0
+        ? Math.round(input.initialBalanceCents)
+        : 0;
+
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const u = s.users.find((x) => x.id === input.userId);
+        if (!u) throw new Error('USER_NOT_FOUND');
+
+        if (input.decision === 'approve') {
+          u.status = 'active';
+          u.updatedAt = now;
+          const userAccounts = s.accounts.filter((a) => a.userId === u.id);
+          for (const a of userAccounts) {
+            if (a.status === 'pending_approval' || a.status === 'inactive') {
+              a.status = 'active';
+              a.updatedAt = now;
+            }
+          }
+          const primaryAcc = userAccounts.find((a) => a.status === 'active') || userAccounts[0];
+          if (initialCents > 0 && primaryAcc) {
+            primaryAcc.availableBalanceCents += initialCents;
+            primaryAcc.ledgerBalanceCents += initialCents;
+            primaryAcc.updatedAt = now;
+            s.transactions.push({
+              id: crypto.randomUUID(),
+              reference: input.creditRef || `ADM-${Date.now()}`,
+              userId: u.id,
+              fromAccountId: null,
+              toAccountId: primaryAcc.id,
+              beneficiaryId: null,
+              cardId: null,
+              operationType: 'admin_adjustment',
+              amountCents: initialCents,
+              currency: primaryAcc.currency,
+              exchangeRate: 1,
+              convertedAmountCents: initialCents,
+              targetCurrency: primaryAcc.currency,
+              description: input.reason || 'Dotation initiale lors de l’activation du compte',
+              status: 'completed',
+              progressStage: 'completed',
+              reviewedBy: input.adminId,
+              reviewNote: input.reason,
+              reversedByTxId: null,
+              createdAt: now,
+              updatedAt: now,
+            });
+          }
+          return {
+            user: { ...u, roles: [...u.roles] },
+            accounts: userAccounts.map((a) => ({ ...a })),
+          };
+        } else {
+          u.status = 'rejected';
+          u.updatedAt = now;
+          const userAccounts = s.accounts.filter((a) => a.userId === u.id);
+          for (const a of userAccounts) {
+            if (a.status === 'pending_approval' || a.status === 'inactive') {
+              a.status = 'rejected';
+              a.updatedAt = now;
+            }
+          }
+          for (const sess of s.sessions) {
+            if (sess.userId === u.id && !sess.revokedAt) {
+              sess.revokedAt = now;
+            }
+          }
+          return {
+            user: { ...u, roles: [...u.roles] },
+            accounts: userAccounts.map((a) => ({ ...a })),
+          };
+        }
+      });
+    }
+
+    await this.withPgTx(async (client) => {
+      const userRes = await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [input.userId]);
+      if (userRes.rowCount === 0) throw new Error('USER_NOT_FOUND');
+
+      if (input.decision === 'approve') {
+        await client.query(`UPDATE users SET status = 'active', updated_at = NOW() WHERE id = $1`, [input.userId]);
+        await client.query(
+          `UPDATE accounts SET status = 'active', updated_at = NOW()
+           WHERE user_id = $1 AND status IN ('pending_approval', 'inactive')`,
+          [input.userId]
+        );
+        if (initialCents > 0) {
+          const accRes = await client.query(
+            `SELECT id, currency FROM accounts WHERE user_id = $1 AND status = 'active' ORDER BY created_at ASC LIMIT 1`,
+            [input.userId]
+          );
+          if (accRes.rowCount! > 0) {
+            const primary = accRes.rows[0];
+            await client.query(
+              `UPDATE account_balances
+               SET available_balance_cents = available_balance_cents + $1,
+                   ledger_balance_cents = ledger_balance_cents + $1,
+                   updated_at = NOW()
+               WHERE account_id = $2`,
+              [initialCents, primary.id]
+            );
+            await client.query(
+              `INSERT INTO transactions (reference, user_id, to_account_id, operation_type, amount_cents, currency, exchange_rate, converted_amount_cents, target_currency, description, status, progress_stage, reviewed_by, review_note)
+               VALUES ($1,$2,$3,'admin_adjustment',$4,$5,1,$4,$5,$6,'completed','completed',$7,$8)`,
+              [
+                input.creditRef || `ADM-${Date.now()}`,
+                input.userId,
+                primary.id,
+                initialCents,
+                primary.currency,
+                input.reason || 'Dotation initiale lors de l’activation du compte',
+                input.adminId,
+                input.reason,
+              ]
+            );
+          }
+        }
+      } else {
+        await client.query(`UPDATE users SET status = 'rejected', updated_at = NOW() WHERE id = $1`, [input.userId]);
+        await client.query(
+          `UPDATE accounts SET status = 'rejected', updated_at = NOW()
+           WHERE user_id = $1 AND status IN ('pending_approval', 'inactive')`,
+          [input.userId]
+        );
+        await client.query(`UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, [
+          input.userId,
+        ]);
+      }
+    });
+
+    const [user, accounts] = await Promise.all([
+      this.getUserById(input.userId),
+      this.listUserAccounts(input.userId),
+    ]);
+    if (!user) throw new Error('USER_NOT_FOUND');
+    return { user, accounts };
   }
 
   async listUserAccounts(userId: string): Promise<DbAccount[]> {
@@ -1248,6 +1400,17 @@ class BankStore {
       targetCurrency: r.target_currency,
       description: r.description,
       status: r.status,
+      beneficiaryFullName: r.beneficiary_full_name || '',
+      bankName: r.bank_name || '',
+      bankCountry: r.bank_country || '',
+      iban: r.iban || '',
+      accountNumber: r.account_number || '',
+      bicSwift: r.bic_swift || '',
+      bankAddress: r.bank_address || '',
+      optionalReference: r.optional_reference || '',
+      idempotencyKey: r.idempotency_key || null,
+      progressStage: (r.progress_stage as TransferStage) || null,
+      pendingReason: r.pending_reason || '',
       reviewedBy: r.reviewed_by,
       reviewNote: r.review_note || '',
       reversedByTxId: r.reversed_by_tx_id,
@@ -1267,6 +1430,17 @@ class BankStore {
     amountCents: number;
     currency: CurrencyCode;
     description: string;
+    beneficiaryFullName?: string;
+    bankName?: string;
+    bankCountry?: string;
+    iban?: string;
+    accountNumber?: string;
+    bicSwift?: string;
+    bankAddress?: string;
+    optionalReference?: string;
+    idempotencyKey?: string | null;
+    progressStage?: TransferStage | null;
+    pendingReason?: string;
     forcePending?: boolean;
     reviewedBy?: string | null;
     reviewNote?: string;
@@ -1285,9 +1459,24 @@ class BankStore {
       (Boolean(input.forcePending) || eurEquiv > settings.pendingTxThresholdEur);
 
     const status: DbTransaction['status'] = shouldHoldPending ? 'pending' : 'completed';
+    const progressStage: TransferStage =
+      input.progressStage || (shouldHoldPending ? 'pending' : 'completed');
+    const pendingReason = shouldHoldPending
+      ? input.pendingReason ||
+        'Opération soumise à un contrôle administratif et de conformité avant libération des fonds.'
+      : input.pendingReason || '';
 
     if (!isPostgresConfigured) {
       return this.withLocalLock((s) => {
+        if (input.idempotencyKey) {
+          const existing = s.transactions.find(
+            (t) => t.userId === input.userId && t.idempotencyKey === input.idempotencyKey
+          );
+          if (existing) {
+            return { ...existing };
+          }
+        }
+
         const now = new Date().toISOString();
         const fromAcc = input.fromAccountId ? s.accounts.find((a) => a.id === input.fromAccountId) : null;
         const toAcc = input.toAccountId ? s.accounts.find((a) => a.id === input.toAccountId) : null;
@@ -1315,7 +1504,6 @@ class BankStore {
           }
           target.updatedAt = now;
         } else {
-          // Debit source if present
           if (fromAcc) {
             if (fromAcc.availableBalanceCents < input.amountCents) {
               throw new Error('INSUFFICIENT_FUNDS');
@@ -1326,7 +1514,6 @@ class BankStore {
             }
             fromAcc.updatedAt = now;
           }
-          // Credit target if present
           if (toAcc) {
             if (shouldHoldPending) {
               toAcc.ledgerBalanceCents += convertedCents;
@@ -1354,6 +1541,17 @@ class BankStore {
           targetCurrency,
           description: input.description,
           status,
+          beneficiaryFullName: input.beneficiaryFullName || '',
+          bankName: input.bankName || '',
+          bankCountry: input.bankCountry || '',
+          iban: input.iban || '',
+          accountNumber: input.accountNumber || '',
+          bicSwift: input.bicSwift || '',
+          bankAddress: input.bankAddress || '',
+          optionalReference: input.optionalReference || '',
+          idempotencyKey: input.idempotencyKey || null,
+          progressStage,
+          pendingReason,
           reviewedBy: input.reviewedBy || null,
           reviewNote: input.reviewNote || '',
           reversedByTxId: null,
@@ -1366,6 +1564,16 @@ class BankStore {
     }
 
     return this.withPgTx(async (client) => {
+      if (input.idempotencyKey) {
+        const dupRes = await client.query(
+          'SELECT * FROM transactions WHERE user_id = $1 AND idempotency_key = $2 LIMIT 1',
+          [input.userId, input.idempotencyKey]
+        );
+        if (dupRes.rowCount! > 0) {
+          return this.mapPgTx(dupRes.rows[0]);
+        }
+      }
+
       // Lock involved accounts in deterministic UUID order to prevent deadlocks
       const lockIds = [input.fromAccountId, input.toAccountId]
         .filter((x): x is string => Boolean(x))
@@ -1443,8 +1651,15 @@ class BankStore {
       }
 
       const ins = await client.query(
-        `INSERT INTO transactions (reference, user_id, from_account_id, to_account_id, beneficiary_id, card_id, operation_type, amount_cents, currency, exchange_rate, converted_amount_cents, target_currency, description, status, reviewed_by, review_note)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
+        `INSERT INTO transactions (
+           reference, user_id, from_account_id, to_account_id, beneficiary_id, card_id,
+           operation_type, amount_cents, currency, exchange_rate, converted_amount_cents, target_currency,
+           description, status, beneficiary_full_name, bank_name, bank_country, iban, account_number,
+           bic_swift, bank_address, optional_reference, idempotency_key, progress_stage, pending_reason,
+           reviewed_by, review_note
+         )
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)
+         RETURNING *`,
         [
           input.reference,
           input.userId,
@@ -1460,6 +1675,17 @@ class BankStore {
           targetCurrency,
           input.description,
           status,
+          input.beneficiaryFullName || '',
+          input.bankName || '',
+          input.bankCountry || '',
+          input.iban || '',
+          input.accountNumber || '',
+          input.bicSwift || '',
+          input.bankAddress || '',
+          input.optionalReference || '',
+          input.idempotencyKey || null,
+          progressStage,
+          pendingReason,
           input.reviewedBy || null,
           input.reviewNote || '',
         ]
@@ -1476,6 +1702,14 @@ class BankStore {
   ): Promise<DbTransaction> {
     const nextStatus: DbTransaction['status'] =
       decision === 'approve' ? 'completed' : decision === 'reject' ? 'rejected' : 'cancelled';
+    const nextProgressStage: TransferStage = decision === 'approve' ? 'completed' : 'pending';
+    const nextPendingReason =
+      decision === 'approve'
+        ? ''
+        : reviewNote ||
+          (decision === 'reject'
+            ? 'Opération refusée par le service de conformité.'
+            : 'Opération annulée.');
 
     if (!isPostgresConfigured) {
       return this.withLocalLock((s) => {
@@ -1509,6 +1743,8 @@ class BankStore {
         }
 
         tx.status = nextStatus;
+        tx.progressStage = nextProgressStage;
+        tx.pendingReason = nextPendingReason;
         tx.reviewedBy = adminUserId;
         tx.reviewNote = reviewNote;
         tx.updatedAt = now;
@@ -1553,8 +1789,10 @@ class BankStore {
       }
 
       const upd = await client.query(
-        `UPDATE transactions SET status = $1, reviewed_by = $2, review_note = $3, updated_at = NOW() WHERE id = $4 RETURNING *`,
-        [nextStatus, adminUserId, reviewNote, txId]
+        `UPDATE transactions
+         SET status = $1, progress_stage = $2, pending_reason = $3, reviewed_by = $4, review_note = $5, updated_at = NOW()
+         WHERE id = $6 RETURNING *`,
+        [nextStatus, nextProgressStage, nextPendingReason, adminUserId, reviewNote, txId]
       );
       return this.mapPgTx(upd.rows[0]);
     });
@@ -1611,6 +1849,7 @@ class BankStore {
           targetCurrency: orig.currency,
           description: `Régularisation de ${orig.reference} : ${reason}`,
           status: 'completed',
+          progressStage: 'completed',
           reviewedBy: adminUserId,
           reviewNote: reason,
           reversedByTxId: null,
@@ -1649,8 +1888,8 @@ class BankStore {
       }
 
       const regRes = await client.query(
-        `INSERT INTO transactions (reference, user_id, from_account_id, to_account_id, operation_type, amount_cents, currency, exchange_rate, converted_amount_cents, target_currency, description, status, reviewed_by, review_note)
-         VALUES ($1,$2,$3,$4,'regularization',$5,$6,1,$7,$8,$9,'completed',$10,$11) RETURNING *`,
+        `INSERT INTO transactions (reference, user_id, from_account_id, to_account_id, operation_type, amount_cents, currency, exchange_rate, converted_amount_cents, target_currency, description, status, progress_stage, reviewed_by, review_note)
+         VALUES ($1,$2,$3,$4,'regularization',$5,$6,1,$7,$8,$9,'completed','completed',$10,$11) RETURNING *`,
         [
           reference,
           orig.user_id,
@@ -2184,17 +2423,84 @@ class BankStore {
   }
 
   async exportBackupSnapshot() {
-    const [users, accounts, cards, transactions, financingRequests, auditLogs, adminActions, settings] =
-      await Promise.all([
-        this.listUsers(),
-        this.listAllAccounts(),
-        this.listAllCards(),
-        this.listAllTransactions(),
-        this.listAllFinancing(),
-        this.listAuditLogs(),
-        this.listAdminActions(),
-        this.getSystemSettings(),
-      ]);
+    const [
+      users,
+      accounts,
+      cards,
+      beneficiaries,
+      transactions,
+      financingRequests,
+      notifications,
+      documents,
+      supportTickets,
+      auditLogs,
+      adminActions,
+      settings,
+    ] = await Promise.all([
+      this.listUsers(),
+      this.listAllAccounts(),
+      this.listAllCards(),
+      isPostgresConfigured
+        ? this.getPool().then((p) =>
+            p.query('SELECT * FROM beneficiaries ORDER BY created_at DESC').then((r) =>
+              r.rows.map((row) => this.mapPgBeneficiary(row))
+            )
+          )
+        : this.withLocalLock((s) => s.beneficiaries.map((b) => ({ ...b }))),
+      this.listAllTransactions(),
+      this.listAllFinancing(),
+      isPostgresConfigured
+        ? this.getPool().then((p) =>
+            p.query('SELECT * FROM notifications ORDER BY created_at DESC LIMIT 500').then((r) =>
+              r.rows.map((row) => ({
+                id: row.id,
+                userId: row.user_id,
+                category: row.category,
+                title: row.title,
+                message: row.message,
+                isRead: row.is_read,
+                emailSent: row.email_sent,
+                createdAt: new Date(row.created_at).toISOString(),
+              }))
+            )
+          )
+        : this.withLocalLock((s) => s.notifications.map((n) => ({ ...n }))),
+      isPostgresConfigured
+        ? this.getPool().then((p) =>
+            p.query('SELECT * FROM documents ORDER BY created_at DESC LIMIT 500').then((r) =>
+              r.rows.map((row) => ({
+                id: row.id,
+                userId: row.user_id,
+                docType: row.doc_type,
+                title: row.title,
+                reference: row.reference,
+                metadataJson: row.metadata_json,
+                createdAt: new Date(row.created_at).toISOString(),
+              }))
+            )
+          )
+        : this.withLocalLock((s) => s.documents.map((d) => ({ ...d }))),
+      isPostgresConfigured
+        ? this.getPool().then((p) =>
+            p.query('SELECT * FROM support_tickets ORDER BY created_at DESC LIMIT 500').then((r) =>
+              r.rows.map((row) => ({
+                id: row.id,
+                reference: row.reference,
+                userId: row.user_id,
+                subject: row.subject,
+                category: row.category,
+                message: row.message,
+                zohoForwarded: row.zoho_forwarded,
+                status: row.status,
+                createdAt: new Date(row.created_at).toISOString(),
+              }))
+            )
+          )
+        : this.withLocalLock((s) => s.supportTickets.map((t) => ({ ...t }))),
+      this.listAuditLogs(),
+      this.listAdminActions(),
+      this.getSystemSettings(),
+    ]);
     return {
       exportedAt: new Date().toISOString(),
       platform: 'ADOCREDIT BANK — Banque numérique',
@@ -2202,8 +2508,12 @@ class BankStore {
       users: users.map(({ passwordHash: _ph, pinHash: _pinh, ...safe }) => safe),
       accounts,
       cards,
+      beneficiaries,
       transactions,
       financingRequests,
+      notifications,
+      documents,
+      supportTickets,
       auditLogs,
       adminActions,
       settings,

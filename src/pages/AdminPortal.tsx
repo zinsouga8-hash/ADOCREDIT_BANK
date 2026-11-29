@@ -49,8 +49,10 @@ type AdminTab =
 interface AdminDashboardStats {
   totalClients: number;
   activeClients: number;
+  pendingRegistrations: number;
   totalAccounts: number;
   activeAccounts: number;
+  pendingApprovalAccounts: number;
   suspendedAccounts: number;
   totalCards: number;
   activeCards: number;
@@ -163,14 +165,21 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-medium whitespace-nowrap ${
+                  className={`flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-medium whitespace-nowrap ${
                     tab === item.id
                       ? 'bg-white font-semibold text-[#0B1F3A]'
                       : 'text-slate-200 hover:bg-[#142D4E]'
                   }`}
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{item.label}</span>
+                  <span className="flex items-center gap-2.5">
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span>{item.label}</span>
+                  </span>
+                  {item.id === 'clients' && (stats?.pendingRegistrations ?? 0) > 0 && (
+                    <span className="font-mono-tabular text-[11px] font-bold">
+                      {stats?.pendingRegistrations}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -286,17 +295,39 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
                 </p>
               </div>
 
+              {stats.pendingRegistrations > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#0B1F3A]/30 bg-[#F4F6F9] px-5 py-4 dark:border-slate-700 dark:bg-[#0B1F3A]">
+                  <div>
+                    <div className="font-display text-sm font-bold text-[#0B1F3A] dark:text-white">
+                      {stats.pendingRegistrations} demande(s) d’ouverture de compte en attente d’approbation
+                    </div>
+                    <p className="mt-0.5 text-xs text-[#64748B] dark:text-slate-300">
+                      Examinez et validez les nouvelles inscriptions client pour activer leurs opérations bancaires.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTab('clients')}
+                    className="rounded-lg bg-[#0B1F3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+                  >
+                    Examiner les demandes
+                  </button>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
                   <div className="text-xs text-[#64748B]">Clients enregistrés</div>
                   <div className="mt-2 font-mono-tabular text-2xl font-bold">{stats.totalClients}</div>
-                  <div className="mt-1 text-xs text-[#64748B]">{stats.activeClients} actif(s)</div>
+                  <div className="mt-1 text-xs text-[#64748B]">
+                    {stats.activeClients} actif(s) · {stats.pendingRegistrations} en attente
+                  </div>
                 </div>
                 <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
                   <div className="text-xs text-[#64748B]">Comptes bancaires</div>
                   <div className="mt-2 font-mono-tabular text-2xl font-bold">{stats.totalAccounts}</div>
                   <div className="mt-1 text-xs text-[#64748B]">
-                    {stats.activeAccounts} actif(s) · {stats.suspendedAccounts} suspendu(s)
+                    {stats.activeAccounts} actif(s) · {stats.pendingApprovalAccounts} en attente · {stats.suspendedAccounts} suspendu(s)
                   </div>
                 </div>
                 <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">

@@ -9,6 +9,8 @@ import type {
   RoleCode,
   TransactionOperationType,
   TransactionStatus,
+  TransferStage,
+  UserStatus,
 } from '../shared/banking.ts';
 
 export interface UserProfile {
@@ -24,7 +26,7 @@ export interface UserProfile {
   preferredCurrency: CurrencyCode;
   emailVerified: boolean;
   hasPin?: boolean;
-  status: 'pending_verification' | 'active' | 'suspended' | 'disabled';
+  status: UserStatus;
   roles: RoleCode[];
   permissions: PermissionCode[];
   isAdminStaff: boolean;
@@ -98,6 +100,17 @@ export interface BankTransaction {
   targetCurrency: CurrencyCode;
   description: string;
   status: TransactionStatus;
+  beneficiaryFullName?: string;
+  bankName?: string;
+  bankCountry?: string;
+  iban?: string;
+  accountNumber?: string;
+  bicSwift?: string;
+  bankAddress?: string;
+  optionalReference?: string;
+  idempotencyKey?: string | null;
+  progressStage?: TransferStage | null;
+  pendingReason?: string;
   reviewedBy: string | null;
   reviewNote: string;
   reversedByTxId: string | null;

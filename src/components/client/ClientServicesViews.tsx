@@ -4,6 +4,7 @@ import {
   CURRENCY_LIST,
   CurrencyCode,
   FINANCING_STATUS_LABELS,
+  TRANSFER_STAGE_LABELS,
   TX_STATUS_LABELS,
   TX_TYPE_LABELS,
   formatMoney,
@@ -138,9 +139,38 @@ export function TransactionsHistoryView({
                         {TX_TYPE_LABELS[tx.operationType]}
                       </div>
                       <div className="text-xs text-[#64748B]">{tx.description}</div>
+                      {(tx.beneficiaryFullName || tx.bankName || tx.iban || tx.bicSwift) && (
+                        <div className="mt-1 space-y-0.5 text-[11px] text-[#64748B] dark:text-slate-300">
+                          {tx.beneficiaryFullName && (
+                            <div>
+                              Bénéficiaire : <span className="font-medium text-[#0B1F3A] dark:text-white">{tx.beneficiaryFullName}</span>
+                              {tx.bankName ? ` · ${tx.bankName}` : ''}
+                              {tx.bankCountry ? ` (${tx.bankCountry})` : ''}
+                            </div>
+                          )}
+                          {(tx.iban || tx.bicSwift) && (
+                            <div className="font-mono-tabular">
+                              {tx.iban ? `IBAN ${tx.iban}` : ''}
+                              {tx.iban && tx.bicSwift ? ' · ' : ''}
+                              {tx.bicSwift ? `BIC ${tx.bicSwift}` : ''}
+                            </div>
+                          )}
+                          {tx.optionalReference && <div>Réf. client : {tx.optionalReference}</div>}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <StatusText status={tx.status} />
+                      {tx.progressStage && (
+                        <div className="mt-0.5 text-[11px] text-[#64748B]">
+                          {TRANSFER_STAGE_LABELS[tx.progressStage]}
+                        </div>
+                      )}
+                      {tx.pendingReason && (
+                        <div className="mt-0.5 text-[11px] font-medium text-[#0B1F3A] dark:text-slate-300">
+                          {tx.pendingReason}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right font-mono-tabular font-semibold text-[#0B1F3A] dark:text-white">
                       {isCredit ? '+' : ''}

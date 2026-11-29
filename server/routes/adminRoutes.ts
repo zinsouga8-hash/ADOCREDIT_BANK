@@ -4,6 +4,7 @@ import {
   COUNTRIES,
   CurrencyCode,
   FINANCING_STATUS_LABELS,
+  TX_STATUS_LABELS,
   formatMoney,
 } from '../../src/shared/banking.ts';
 import { env } from '../config/env.ts';
@@ -17,6 +18,7 @@ import {
 } from '../middleware/auth.ts';
 import { createRateLimiter, getClientMeta, verifyCsrfHeader } from '../middleware/security.ts';
 import { ensureEnvSuperAdmin } from '../services/adminInit.ts';
+import { sendInstitutionalNotification } from '../services/emailService.ts';
 import {
   generateCsrfToken,
   generateRef,
@@ -276,8 +278,12 @@ router.get('/dashboard', requirePermission('admin:dashboard'), async (_req: Auth
     const stats = {
       totalClients: clients.length,
       activeClients: clients.filter((c) => c.status === 'active').length,
+      pendingRegistrations: clients.filter((c) => c.status === 'pending_approval').length,
       totalAccounts: accounts.length,
       activeAccounts: accounts.filter((a) => a.status === 'active').length,
+      pendingApprovalAccounts: accounts.filter(
+        (a) => a.status === 'pending_approval' || a.status === 'inactive'
+      ).length,
       suspendedAccounts: accounts.filter((a) => a.status === 'suspended').length,
       totalCards: cards.length,
       activeCards: cards.filter((c) => c.status === 'active').length,
@@ -303,8 +309,143 @@ router.get('/dashboard', requirePermission('admin:dashboard'), async (_req: Auth
 });
 
 // -----------------------------------------------------------------------------
-// B. CLIENTS MANAGEMENT
+// B. CLIENTS & PENDING REGISTRATIONS MANAGEMENT
 // -----------------------------------------------------------------------------
+router.get('/registrations', requirePermission('clients:read'), async (_req, res) => {
+  const [users, accounts] = await Promise.all([bankStore.listUsers(), bankStore.listAllAccounts()]);
+  const pendingClients = users
+    .filter(
+      (u) =>
+        u.roles.includes('client') &&
+        (u.status === 'pending_approval' || u.status === 'inactive' || u.status === 'rejected')
+    )
+    .map((u) => ({
+      ...sanitizeUser(u),
+      accounts: accounts.filter((a) => a.userId === u.id),
+    }));
+  res.json({ registrations: pendingClients });
+});
+
+router.post('/registrations/:id/decision', requirePermission('clients:write'), async (req: AuthRequest, res) => {
+  try {
+    const schema = z.object({
+      decision: z.enum(['approve', 'reject']),
+      reason: z.string().trim().max(240).optional(),
+      initialBalance: z.number().nonnegative().max(10_000_000).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Décision invalide.' });
+    }
+    const { decision, initialBalance } = parsed.data;
+    const reason =
+      parsed.data.reason?.trim() ||
+      (decision === 'approve'
+        ? "Compte approuvé et activé par l'administration."
+        : "Demande d'ouverture de compte non retenue.");
+
+    const initialBalanceCents =
+      decision === 'approve' && initialBalance && initialBalance > 0
+        ? Math.round(initialBalance * 100)
+        : 0;
+
+    const result = await bankStore.approveOrRejectRegistration({
+      userId: req.params.id,
+      decision,
+      adminId: req.user!.id,
+      reason,
+      initialBalanceCents,
+      creditRef: generateRef('ADM'),
+    });
+
+    const primaryAccount = result.accounts[0];
+    const mailRes = await sendInstitutionalNotification({
+      to: result.user.email,
+      subject:
+        decision === 'approve'
+          ? 'ADOCREDIT BANK — Votre compte est approuvé et activé'
+          : "ADOCREDIT BANK — Suite donnée à votre demande d'inscription",
+      title:
+        decision === 'approve'
+          ? 'Compte client approuvé et activé'
+          : "Demande d'ouverture de compte refusée",
+      paragraphs:
+        decision === 'approve'
+          ? [
+              `Bonjour ${result.user.firstName} ${result.user.lastName},`,
+              'Nous avons le plaisir de vous informer que votre demande d’inscription auprès d’ADOCREDIT BANK a été approuvée.',
+              'Votre espace client et votre compte bancaire sont désormais pleinement actifs pour effectuer toutes vos opérations (dépôts, retraits, virements et gestion de cartes).',
+            ]
+          : [
+              `Bonjour ${result.user.firstName} ${result.user.lastName},`,
+              "Après examen de votre dossier par notre service administratif, nous ne sommes pas en mesure d'approuver l'ouverture de votre compte à ce stade.",
+              `Motif : ${reason}`,
+            ],
+      summaryRows: [
+        { label: 'Identifiant client', value: result.user.clientCode },
+        ...(primaryAccount
+          ? [
+              { label: 'Compte', value: `${primaryAccount.accountNumber} (${primaryAccount.currency})` },
+              { label: 'IBAN', value: primaryAccount.ibanSim },
+            ]
+          : []),
+        ...(initialBalanceCents > 0 && primaryAccount
+          ? [{ label: 'Dotation initiale créditée', value: formatMoney(initialBalanceCents, primaryAccount.currency) }]
+          : []),
+        { label: 'Statut', value: decision === 'approve' ? 'Actif' : 'Refusé' },
+      ],
+    });
+
+    await bankStore.createNotification({
+      userId: result.user.id,
+      category: 'account',
+      title:
+        decision === 'approve'
+          ? 'Compte approuvé et activé'
+          : "Demande d'ouverture refusée",
+      message:
+        decision === 'approve'
+          ? `Votre compte ADOCREDIT BANK (${result.user.clientCode}) est désormais actif.`
+          : `Votre demande d'ouverture a été refusée. Motif : ${reason}`,
+      emailSent: mailRes.sent,
+    });
+
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: result.user.id,
+      actionType: `registration.${decision}`,
+      reason,
+      payloadJson: { initialBalanceCents },
+    });
+
+    const meta = getClientMeta(req);
+    await bankStore.recordAuditLog({
+      actorUserId: req.user!.id,
+      actorEmail: req.user!.email,
+      action: `admin.registration_${decision}`,
+      operationType: 'admin',
+      outcome: 'success',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      detailsJson: { targetUserId: result.user.id, initialBalanceCents },
+    });
+
+    res.json({
+      client: sanitizeUser(result.user),
+      accounts: result.accounts,
+      message:
+        decision === 'approve'
+          ? 'Client et compte activés avec succès.'
+          : "Demande d'inscription refusée.",
+    });
+  } catch (err: any) {
+    if (err?.message === 'USER_NOT_FOUND') {
+      return res.status(404).json({ error: 'Client introuvable.' });
+    }
+    res.status(500).json({ error: 'Impossible de traiter la décision administrative.' });
+  }
+});
+
 router.get('/clients', requirePermission('clients:read'), async (_req, res) => {
   const users = await bankStore.listUsers();
   const accounts = await bankStore.listAllAccounts();
@@ -441,7 +582,7 @@ const adminUpdateClientSchema = z.object({
   phone: z.string().trim().min(6).max(35).optional(),
   country: z.string().trim().min(2).max(80).optional(),
   address: z.string().trim().min(4).max(240).optional(),
-  status: z.enum(['active', 'suspended', 'disabled']).optional(),
+  status: z.enum(['pending_approval', 'inactive', 'active', 'rejected', 'suspended', 'disabled']).optional(),
   reason: z.string().trim().max(240).default('Mise à jour administrative'),
 });
 
@@ -453,8 +594,43 @@ router.patch('/clients/:id', requirePermission('clients:write'), async (req: Aut
   if (!target) return res.status(404).json({ error: 'Client introuvable.' });
 
   const updated = await bankStore.updateUser(target.id, patch);
-  if (patch.status && (patch.status === 'suspended' || patch.status === 'disabled')) {
+  if (patch.status && (patch.status === 'suspended' || patch.status === 'disabled' || patch.status === 'rejected')) {
     await bankStore.revokeOtherSessions(target.id, '');
+  }
+  if (patch.status === 'active') {
+    const userAccounts = await bankStore.listUserAccounts(target.id);
+    for (const acc of userAccounts) {
+      if (acc.status === 'pending_approval' || acc.status === 'inactive') {
+        await bankStore.updateAccount(acc.id, { status: 'active' });
+      }
+    }
+  }
+
+  let emailSent = false;
+  if (patch.status && patch.status !== target.status) {
+    const mailRes = await sendInstitutionalNotification({
+      to: target.email,
+      subject:
+        patch.status === 'active'
+          ? 'ADOCREDIT BANK — Votre espace client est activé'
+          : 'ADOCREDIT BANK — Mise à jour du statut de votre espace client',
+      title:
+        patch.status === 'active'
+          ? 'Compte client activé'
+          : 'Mise à jour administrative de votre compte',
+      paragraphs: [
+        `Bonjour ${target.firstName} ${target.lastName},`,
+        patch.status === 'active'
+          ? 'Votre espace client ADOCREDIT BANK est désormais actif. Vous pouvez effectuer vos opérations bancaires normalement.'
+          : `Le statut de votre espace client a été mis à jour (${patch.status}). Motif : ${reason}.`,
+      ],
+      summaryRows: [
+        { label: 'Identifiant client', value: target.clientCode },
+        { label: 'Nouveau statut', value: patch.status },
+        { label: 'Motif', value: reason },
+      ],
+    });
+    emailSent = mailRes.sent;
   }
 
   await bankStore.createNotification({
@@ -462,7 +638,7 @@ router.patch('/clients/:id', requirePermission('clients:write'), async (req: Aut
     category: 'admin',
     title: 'Mise à jour administrative de votre profil',
     message: `Une action administrative a été appliquée : ${reason}.`,
-    emailSent: false,
+    emailSent,
   });
 
   await bankStore.recordAdminAction({
@@ -525,7 +701,7 @@ router.post('/accounts', requirePermission('accounts:write'), async (req: AuthRe
 
 router.patch('/accounts/:id', requirePermission('accounts:write'), async (req: AuthRequest, res) => {
   const schema = z.object({
-    status: z.enum(['active', 'suspended', 'closed']).optional(),
+    status: z.enum(['pending_approval', 'inactive', 'active', 'rejected', 'suspended', 'closed']).optional(),
     accountType: z.enum(['checking', 'savings', 'secondary', 'multicurrency']).optional(),
     label: z.string().trim().min(2).max(100).optional(),
     reason: z.string().trim().max(240).default('Mise à jour de compte'),
@@ -537,6 +713,44 @@ router.patch('/accounts/:id', requirePermission('accounts:write'), async (req: A
   if (!account) return res.status(404).json({ error: 'Compte introuvable.' });
 
   const updated = await bankStore.updateAccount(account.id, patch);
+  if (patch.status && patch.status !== account.status) {
+    const owner = await bankStore.getUserById(account.userId);
+    if (owner) {
+      const mailRes = await sendInstitutionalNotification({
+        to: owner.email,
+        subject:
+          patch.status === 'active'
+            ? `ADOCREDIT BANK — Compte ${account.accountNumber} activé`
+            : `ADOCREDIT BANK — Statut du compte ${account.accountNumber} modifié`,
+        title:
+          patch.status === 'active'
+            ? 'Activation de votre compte bancaire'
+            : 'Mise à jour du statut de votre compte',
+        paragraphs: [
+          `Bonjour ${owner.firstName} ${owner.lastName},`,
+          patch.status === 'active'
+            ? `Votre compte ${account.label} (${account.accountNumber}) est désormais actif.`
+            : `Le statut de votre compte ${account.label} (${account.accountNumber}) est désormais « ${patch.status} ». Motif : ${reason}.`,
+        ],
+        summaryRows: [
+          { label: 'Compte', value: `${account.label} (${account.accountNumber})` },
+          { label: 'IBAN', value: account.ibanSim },
+          { label: 'Nouveau statut', value: patch.status },
+          { label: 'Motif', value: reason },
+        ],
+      });
+      await bankStore.createNotification({
+        userId: owner.id,
+        category: 'account',
+        title:
+          patch.status === 'active'
+            ? `Compte ${account.accountNumber} activé`
+            : `Statut du compte ${account.accountNumber} mis à jour`,
+        message: `${account.label} — Nouveau statut : ${patch.status}. Motif : ${reason}.`,
+        emailSent: mailRes.sent,
+      });
+    }
+  }
   await bankStore.recordAdminAction({
     adminUserId: req.user!.id,
     targetUserId: account.userId,
@@ -737,6 +951,35 @@ router.post('/transactions/:id/decision', requirePermission('transactions:write'
       parsed.data.note
     );
 
+    const owner = await bankStore.getUserById(tx.userId);
+    let emailSent = false;
+    if (owner) {
+      const mailRes = await sendInstitutionalNotification({
+        to: owner.email,
+        subject: `ADOCREDIT BANK — Opération ${tx.reference} : ${TX_STATUS_LABELS[tx.status]}`,
+        title:
+          parsed.data.decision === 'approve'
+            ? `Opération ${tx.reference} validée et terminée`
+            : `Opération ${tx.reference} refusée ou annulée`,
+        paragraphs: [
+          `Bonjour ${owner.firstName} ${owner.lastName},`,
+          parsed.data.decision === 'approve'
+            ? 'Votre opération bancaire en attente a été examinée, validée et exécutée.'
+            : `Votre opération en attente n'a pas été exécutée (${TX_STATUS_LABELS[tx.status]}).`,
+        ],
+        summaryRows: [
+          { label: 'Référence', value: tx.reference },
+          { label: 'Montant', value: formatMoney(tx.amountCents, tx.currency) },
+          ...(tx.beneficiaryFullName
+            ? [{ label: 'Bénéficiaire', value: tx.beneficiaryFullName }]
+            : []),
+          { label: 'Statut', value: TX_STATUS_LABELS[tx.status] },
+          { label: 'Note administrative', value: parsed.data.note },
+        ],
+      });
+      emailSent = mailRes.sent;
+    }
+
     await bankStore.createNotification({
       userId: tx.userId,
       category: 'transaction',
@@ -745,7 +988,7 @@ router.post('/transactions/:id/decision', requirePermission('transactions:write'
           ? `Opération ${tx.reference} approuvée`
           : `Opération ${tx.reference} refusée/annulée`,
       message: `${formatMoney(tx.amountCents, tx.currency)} — ${parsed.data.note}`,
-      emailSent: false,
+      emailSent,
     });
 
     await bankStore.recordAdminAction({

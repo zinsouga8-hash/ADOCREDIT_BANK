@@ -142,8 +142,23 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<RoleCode, PermissionCode[]> = {
   ],
 };
 
+export type UserStatus =
+  | 'pending_verification'
+  | 'pending_approval'
+  | 'inactive'
+  | 'active'
+  | 'rejected'
+  | 'suspended'
+  | 'disabled';
+
 export type AccountType = 'checking' | 'savings' | 'secondary' | 'multicurrency';
-export type AccountStatus = 'active' | 'suspended' | 'closed';
+export type AccountStatus =
+  | 'pending_approval'
+  | 'inactive'
+  | 'active'
+  | 'rejected'
+  | 'suspended'
+  | 'closed';
 
 export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
   checking: 'Compte courant',
@@ -174,6 +189,32 @@ export type TransactionOperationType =
   | 'regularization';
 
 export type TransactionStatus = 'pending' | 'processing' | 'completed' | 'rejected' | 'cancelled';
+
+export type TransferStage =
+  | 'prepared'
+  | 'authenticating'
+  | 'verifying'
+  | 'pending'
+  | 'validated'
+  | 'completed';
+
+export const TRANSFER_STAGES_ORDER: TransferStage[] = [
+  'prepared',
+  'authenticating',
+  'verifying',
+  'pending',
+  'validated',
+  'completed',
+];
+
+export const TRANSFER_STAGE_LABELS: Record<TransferStage, string> = {
+  prepared: 'Opération préparée',
+  authenticating: 'Authentification en cours',
+  verifying: 'Vérification des informations',
+  pending: 'Opération en attente',
+  validated: 'Opération validée',
+  completed: 'Opération terminée',
+};
 
 export const TX_TYPE_LABELS: Record<TransactionOperationType, string> = {
   deposit: 'Dépôt',
@@ -211,6 +252,30 @@ export const FINANCING_STATUS_LABELS: Record<FinancingStatus, string> = {
   rejected: 'Refusée',
   completed: 'Terminée',
 };
+
+export const REGISTRATION_RECEIVED_MESSAGE =
+  "Votre demande d'inscription a bien été reçue. Elle sera examinée par notre service administratif. Vous serez informé dès que votre compte aura été approuvé.";
+
+export const INACTIVE_ACCOUNT_OPERATION_ERROR =
+  "Votre compte est actuellement inactif. Veuillez contacter notre service clientèle pour demander son activation avant d'effectuer cette opération.";
+
+export function normalizeIban(raw: string): string {
+  return raw.replace(/\s+/g, '').toUpperCase();
+}
+
+export function validateIban(raw: string): boolean {
+  const clean = normalizeIban(raw);
+  return /^[A-Z]{2}[0-9A-Z]{10,32}$/.test(clean);
+}
+
+export function normalizeBicSwift(raw: string): string {
+  return raw.replace(/\s+/g, '').toUpperCase();
+}
+
+export function validateBicSwift(raw: string): boolean {
+  const clean = normalizeBicSwift(raw);
+  return /^[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(clean);
+}
 
 export function formatMoney(cents: number, currency: string = 'MUR'): string {
   const safeCents = Number.isFinite(cents) ? cents : 0;

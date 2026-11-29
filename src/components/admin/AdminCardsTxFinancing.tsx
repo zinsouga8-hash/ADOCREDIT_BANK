@@ -311,9 +311,30 @@ export function AdminTransactionsView({
                 <td className="px-4 py-3">
                   <div className="text-xs font-semibold">{TX_TYPE_LABELS[t.operationType]}</div>
                   <div className="text-xs text-[#64748B]">{t.description}</div>
+                  {(t.beneficiaryFullName || t.bankName || t.iban || t.bicSwift) && (
+                    <div className="mt-1 space-y-0.5 text-[11px] text-[#64748B] dark:text-slate-300">
+                      {t.beneficiaryFullName && (
+                        <div>
+                          {t.beneficiaryFullName}
+                          {t.bankName ? ` · ${t.bankName}` : ''}
+                          {t.bankCountry ? ` (${t.bankCountry})` : ''}
+                        </div>
+                      )}
+                      {(t.iban || t.bicSwift) && (
+                        <div className="font-mono-tabular">
+                          {t.iban ? `IBAN ${t.iban}` : ''}
+                          {t.iban && t.bicSwift ? ' · ' : ''}
+                          {t.bicSwift ? `BIC ${t.bicSwift}` : ''}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </td>
                 <td className="px-4 py-3">
                   <StatusText status={t.status} />
+                  {t.pendingReason && (
+                    <div className="mt-0.5 text-[11px] text-[#64748B]">{t.pendingReason}</div>
+                  )}
                 </td>
                 <td className="px-4 py-3 text-right font-mono-tabular font-semibold">
                   {formatMoney(t.amountCents, t.currency)}

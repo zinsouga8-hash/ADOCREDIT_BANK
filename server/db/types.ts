@@ -8,6 +8,8 @@ import type {
   RoleCode,
   TransactionOperationType,
   TransactionStatus,
+  TransferStage,
+  UserStatus,
 } from '../../src/shared/banking.ts';
 
 export interface DbUser {
@@ -24,7 +26,7 @@ export interface DbUser {
   pinHash: string;
   preferredCurrency: CurrencyCode;
   emailVerified: boolean;
-  status: 'pending_verification' | 'active' | 'suspended' | 'disabled';
+  status: UserStatus;
   failedLoginAttempts: number;
   lockedUntil: string | null;
   roles: RoleCode[];
@@ -32,11 +34,13 @@ export interface DbUser {
   updatedAt: string;
 }
 
+export type OtpPurpose = 'email_verification' | 'password_reset' | 'transfer_verification';
+
 export interface DbOtpCode {
   id: string;
   userId: string | null;
   email: string;
-  purpose: 'email_verification' | 'password_reset';
+  purpose: OtpPurpose;
   codeHash: string;
   attempts: number;
   maxAttempts: number;
@@ -119,6 +123,17 @@ export interface DbTransaction {
   targetCurrency: CurrencyCode;
   description: string;
   status: TransactionStatus;
+  beneficiaryFullName?: string;
+  bankName?: string;
+  bankCountry?: string;
+  iban?: string;
+  accountNumber?: string;
+  bicSwift?: string;
+  bankAddress?: string;
+  optionalReference?: string;
+  idempotencyKey?: string | null;
+  progressStage?: TransferStage | null;
+  pendingReason?: string;
   reviewedBy: string | null;
   reviewNote: string;
   reversedByTxId: string | null;

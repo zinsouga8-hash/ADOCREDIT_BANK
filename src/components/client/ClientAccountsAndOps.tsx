@@ -1,14 +1,37 @@
-import React, { useState } from 'react';
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, FileText, Plus } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowDownLeft,
+  ArrowLeft,
+  ArrowLeftRight,
+  ArrowUpRight,
+  CheckCircle2,
+  Clock,
+  FileText,
+  Lock,
+  Mail,
+  Plus,
+  ShieldCheck,
+} from 'lucide-react';
 import {
   ACCOUNT_TYPE_LABELS,
   AccountType,
+  COUNTRIES,
   CURRENCY_LIST,
   CurrencyCode,
+  INACTIVE_ACCOUNT_OPERATION_ERROR,
+  TRANSFER_STAGES_ORDER,
+  TRANSFER_STAGE_LABELS,
   TX_TYPE_LABELS,
+  TransferStage,
   convertCents,
   formatMoney,
+  normalizeBicSwift,
+  normalizeIban,
+  validateBicSwift,
+  validateIban,
 } from '../../shared/banking.ts';
+import { useAuth } from '../../context/AuthContext.tsx';
 import { apiRequest, downloadAuthenticatedFile } from '../../services/apiClient.ts';
 import type { BankAccount, BankTransaction, Beneficiary } from '../../types/api.ts';
 import { StatusText } from '../StatusText.tsx';
@@ -288,263 +311,994 @@ export function AccountsView({
   );
 }
 
+type TransferWizardStep = 'form' | 'summary' | 'auth' | 'tracking';
+
 export function TransfersView({
   accounts,
   beneficiaries,
   initialBeneficiaryId,
   onRefresh,
+  onNavigateSupport,
 }: {
   accounts: BankAccount[];
   beneficiaries: Beneficiary[];
   initialBeneficiaryId?: string;
   onRefresh: () => Promise<void>;
+  onNavigateSupport?: () => void;
 }) {
-  const activeAccounts = accounts.filter((a) => a.status === 'active');
+  const { user } = useAuth();
+  const usableAccounts = accounts.filter((a) => a.status !== 'closed' && a.status !== 'rejected');
+
+  const [step, setStep] = useState<TransferWizardStep>('form');
   const [mode, setMode] = useState<'internal' | 'beneficiary' | 'international'>(
-    initialBeneficiaryId ? 'beneficiary' : 'internal'
+    initialBeneficiaryId ? 'beneficiary' : usableAccounts.length > 1 ? 'internal' : 'international'
   );
-  const [fromAccountId, setFromAccountId] = useState(activeAccounts[0]?.id || '');
-  const [toAccountId, setToAccountId] = useState(activeAccounts[1]?.id || '');
+  const [fromAccountId, setFromAccountId] = useState(usableAccounts[0]?.id || '');
+  const [toAccountId, setToAccountId] = useState(usableAccounts[1]?.id || '');
   const [beneficiaryId, setBeneficiaryId] = useState(
     initialBeneficiaryId || beneficiaries[0]?.id || ''
   );
-  const [recipientLabel, setRecipientLabel] = useState('');
-  const [amount, setAmount] = useState('1500');
-  const [description, setDescription] = useState('Virement bancaire');
-  const [confirmed, setConfirmed] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const fromAcc = activeAccounts.find((a) => a.id === fromAccountId) || activeAccounts[0];
-  const toAcc = activeAccounts.find((a) => a.id === toAccountId);
-  const parsedCents = Math.round((Number(amount) || 0) * 100);
-  const fxPreview =
-    mode === 'internal' && fromAcc && toAcc && fromAcc.currency !== toAcc.currency && parsedCents > 0
-      ? convertCents(parsedCents, fromAcc.currency, toAcc.currency)
+  // Structured transfer fields
+  const [beneficiaryFullName, setBeneficiaryFullName] = useState('');
+  const [bankName, setBankName] = useState('');
+  const [bankCountry, setBankCountry] = useState(COUNTRIES[0]);
+  const [iban, setIban] = useState('');
+  const [accountNumber, setAccountNumber] = useState('');
+  const [bicSwift, setBicSwift] = useState('');
+  const [bankAddress, setBankAddress] = useState('');
+  const [amount, setAmount] = useState('1500');
+  const [currency, setCurrency] = useState<CurrencyCode>(usableAccounts[0]?.currency || 'MUR');
+  const [description, setDescription] = useState('Virement bancaire');
+  const [optionalReference, setOptionalReference] = useState('');
+
+  // Strong auth & idempotency
+  const [pin, setPin] = useState('');
+  const [showEmailOtp, setShowEmailOtp] = useState(false);
+  const [emailOtp, setEmailOtp] = useState('');
+  const [otpLoading, setOtpLoading] = useState(false);
+  const [otpNotice, setOtpNotice] = useState('');
+  const [idempotencyKey, setIdempotencyKey] = useState('');
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [inactiveBlocked, setInactiveBlocked] = useState(false);
+  const [completedTx, setCompletedTx] = useState<BankTransaction | null>(null);
+
+  const fromAcc = usableAccounts.find((a) => a.id === fromAccountId) || usableAccounts[0];
+  const toAcc = usableAccounts.find((a) => a.id === toAccountId);
+
+  // Apply beneficiary prefill when selecting a beneficiary
+  const applyBeneficiaryPrefill = (benId: string) => {
+    const found = beneficiaries.find((b) => b.id === benId);
+    if (!found) return;
+    setBeneficiaryFullName(found.name);
+    setBankName(found.bankName);
+    setBankCountry(found.country || COUNTRIES[0]);
+    setIban(found.accountRefSim);
+    setCurrency(found.currency || fromAcc?.currency || 'MUR');
+  };
+
+  useEffect(() => {
+    if (initialBeneficiaryId) {
+      setMode('beneficiary');
+      setBeneficiaryId(initialBeneficiaryId);
+      applyBeneficiaryPrefill(initialBeneficiaryId);
+    }
+  }, [initialBeneficiaryId]);
+
+  useEffect(() => {
+    if (mode === 'beneficiary' && beneficiaryId && !beneficiaryFullName) {
+      applyBeneficiaryPrefill(beneficiaryId);
+    }
+  }, [mode, beneficiaryId]);
+
+  const rawTransferCents = Math.round((Number(amount) || 0) * 100);
+  const debitFromAccountPreview =
+    fromAcc && rawTransferCents > 0
+      ? currency === fromAcc.currency
+        ? { rate: 1, convertedCents: rawTransferCents }
+        : convertCents(rawTransferCents, currency, fromAcc.currency)
       : null;
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const internalCreditPreview =
+    mode === 'internal' && fromAcc && toAcc && debitFromAccountPreview
+      ? fromAcc.currency === toAcc.currency
+        ? { rate: 1, convertedCents: debitFromAccountPreview.convertedCents }
+        : convertCents(debitFromAccountPreview.convertedCents, fromAcc.currency, toAcc.currency)
+      : null;
+
+  const generateIdempotencyKey = () => {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    return `tx-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  };
+
+  const handleModeChange = (nextMode: 'internal' | 'beneficiary' | 'international') => {
+    setMode(nextMode);
+    setError('');
+    setInactiveBlocked(false);
+    if (nextMode === 'beneficiary' && beneficiaryId) {
+      applyBeneficiaryPrefill(beneficiaryId);
+    } else if (nextMode === 'international') {
+      setBeneficiaryFullName('');
+      setBankName('');
+      setIban('');
+      setAccountNumber('');
+      setBicSwift('');
+      setBankAddress('');
+    }
+  };
+
+  const handlePrepareSummary = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!confirmed) {
-      setFeedback({ type: 'err', text: 'Veuillez cocher la case de confirmation.' });
+    setError('');
+    setInactiveBlocked(false);
+
+    if (!fromAcc) {
+      setError('Aucun compte émetteur sélectionné.');
       return;
     }
-    setLoading(true);
-    setFeedback(null);
+    if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) {
+      setError('Veuillez saisir un montant de virement valide supérieur à zéro.');
+      return;
+    }
+    if (description.trim().length < 2) {
+      setError('Veuillez indiquer le motif du virement.');
+      return;
+    }
+
+    if (mode === 'internal') {
+      if (!toAccountId || toAccountId === fromAcc.id) {
+        setError('Veuillez sélectionner un compte destinataire distinct du compte émetteur.');
+        return;
+      }
+    } else {
+      if (beneficiaryFullName.trim().length < 2) {
+        setError('Le nom et prénom du bénéficiaire sont obligatoires.');
+        return;
+      }
+      if (bankName.trim().length < 2) {
+        setError('Le nom de la banque bénéficiaire est obligatoire.');
+        return;
+      }
+      if (bankCountry.trim().length < 2) {
+        setError('Le pays de la banque bénéficiaire est obligatoire.');
+        return;
+      }
+      if (!validateIban(iban)) {
+        setError('Le format de l’IBAN est invalide (ex. MU00ADOC... ou FR76...).');
+        return;
+      }
+      if (!validateBicSwift(bicSwift)) {
+        setError('Le code BIC / SWIFT est invalide (8 ou 11 caractères alphanumériques).');
+        return;
+      }
+    }
+
+    setIdempotencyKey(generateIdempotencyKey());
+    setStep('summary');
+  };
+
+  const handleProceedToTransfer = () => {
+    setError('');
+    setInactiveBlocked(false);
+
+    const isClientBlocked =
+      user?.status !== 'active' ||
+      !fromAcc ||
+      fromAcc.status !== 'active' ||
+      (mode === 'internal' && (!toAcc || toAcc.status !== 'active'));
+
+    if (isClientBlocked) {
+      setInactiveBlocked(true);
+      setError(INACTIVE_ACCOUNT_OPERATION_ERROR);
+      return;
+    }
+
+    setPin('');
+    setEmailOtp('');
+    setOtpNotice('');
+    setStep('auth');
+  };
+
+  const handleRequestEmailOtp = async () => {
+    setOtpLoading(true);
+    setError('');
+    setOtpNotice('');
     try {
-      const res = await apiRequest<{ transaction: BankTransaction }>('/api/client/transactions/transfer', {
+      const res = await apiRequest<{ message: string }>('/api/client/transactions/transfer/request-otp', {
         method: 'POST',
-        body: {
-          mode,
-          fromAccountId: fromAcc?.id,
-          toAccountId: mode === 'internal' ? toAccountId : undefined,
-          beneficiaryId: mode === 'beneficiary' ? beneficiaryId : undefined,
-          recipientLabel: mode === 'international' ? recipientLabel : undefined,
-          amount: Number(amount),
-          description,
-        },
+        body: { fromAccountId: fromAcc?.id },
       });
-      await onRefresh();
-      setConfirmed(false);
-      setFeedback({
-        type: 'ok',
-        text: `Virement exécuté avec succès (${res.transaction.reference}).`,
-      });
+      setOtpNotice(res.message);
     } catch (err: any) {
-      setFeedback({ type: 'err', text: err.message });
+      setError(err.message || "Impossible d'envoyer le code OTP par e-mail.");
+    } finally {
+      setOtpLoading(false);
+    }
+  };
+
+  const handleConfirmTransfer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setInactiveBlocked(false);
+
+    if (!/^\d{6}$/.test(pin)) {
+      setError('Veuillez saisir votre code PIN personnel à 6 chiffres.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const cleanIban =
+        mode === 'internal' ? toAcc?.ibanSim || '' : normalizeIban(iban);
+      const cleanBic =
+        mode === 'internal' ? 'ADCRFRPPXXX' : normalizeBicSwift(bicSwift);
+
+      const res = await apiRequest<{ transaction: BankTransaction }>(
+        '/api/client/transactions/transfer',
+        {
+          method: 'POST',
+          body: {
+            mode,
+            fromAccountId: fromAcc?.id,
+            toAccountId: mode === 'internal' ? toAccountId : undefined,
+            beneficiaryId: mode === 'beneficiary' && beneficiaryId ? beneficiaryId : undefined,
+            beneficiaryFullName:
+              mode === 'internal'
+                ? `${user?.firstName || ''} ${user?.lastName || ''}`.trim()
+                : beneficiaryFullName.trim(),
+            bankName: mode === 'internal' ? 'ADOCREDIT BANK' : bankName.trim(),
+            bankCountry: mode === 'internal' ? user?.country || 'Île Maurice' : bankCountry.trim(),
+            iban: cleanIban,
+            accountNumber: mode === 'internal' ? toAcc?.accountNumber || '' : accountNumber.trim(),
+            bicSwift: cleanBic,
+            bankAddress: bankAddress.trim(),
+            amount: Number(amount),
+            currency,
+            description: description.trim(),
+            optionalReference: optionalReference.trim(),
+            pin,
+            ...(showEmailOtp && emailOtp.trim().length === 6 ? { emailOtp: emailOtp.trim() } : {}),
+            idempotencyKey,
+          },
+        }
+      );
+      setCompletedTx(res.transaction);
+      await onRefresh();
+      setStep('tracking');
+    } catch (err: any) {
+      if (err?.data?.accountInactive) {
+        setInactiveBlocked(true);
+      }
+      setError(err.message || 'Impossible de valider le virement.');
     } finally {
       setLoading(false);
     }
   };
 
+  const resetWizard = () => {
+    setStep('form');
+    setCompletedTx(null);
+    setPin('');
+    setEmailOtp('');
+    setShowEmailOtp(false);
+    setOtpNotice('');
+    setError('');
+    setInactiveBlocked(false);
+    setIdempotencyKey('');
+  };
+
+  const resolveStageIndex = (tx: BankTransaction): number => {
+    if (tx.status === 'completed' || tx.progressStage === 'completed') return 5;
+    if (tx.progressStage === 'validated') return 4;
+    if (tx.status === 'pending' || tx.status === 'processing' || tx.status === 'rejected' || tx.progressStage === 'pending') {
+      return 3;
+    }
+    const idx = tx.progressStage ? TRANSFER_STAGES_ORDER.indexOf(tx.progressStage) : 3;
+    return idx >= 0 ? idx : 3;
+  };
+
+  const summaryRecipientName =
+    mode === 'internal'
+      ? `${user?.firstName || ''} ${user?.lastName || ''}`.trim() || toAcc?.label || 'Compte interne'
+      : beneficiaryFullName;
+  const summaryBankName = mode === 'internal' ? 'ADOCREDIT BANK' : bankName;
+  const summaryBankCountry = mode === 'internal' ? user?.country || 'Île Maurice' : bankCountry;
+  const summaryIban = mode === 'internal' ? toAcc?.ibanSim || '' : normalizeIban(iban);
+  const summaryBic = mode === 'internal' ? 'ADCRFRPPXXX' : normalizeBicSwift(bicSwift);
+
   return (
     <div className="mx-auto max-w-3xl space-y-6">
-      <div>
-        <h2 className="font-display text-2xl font-bold text-[#0B1F3A] dark:text-white">
-          Virements et transferts
-        </h2>
-        <p className="text-sm text-[#64748B] dark:text-slate-400">
-          Effectuez des virements internes, vers un bénéficiaire enregistré ou internationaux.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-display text-2xl font-bold text-[#0B1F3A] dark:text-white">
+            Virements et transferts
+          </h2>
+          <p className="text-sm text-[#64748B] dark:text-slate-400">
+            Préparez, vérifiez et authentifiez vos virements internes ou internationaux.
+          </p>
+        </div>
+
+        {/* 4-step workflow indicator */}
+        <div className="flex items-center gap-2 text-xs font-semibold text-[#64748B]">
+          {[
+            { id: 'form', label: '1. Saisie' },
+            { id: 'summary', label: '2. Récapitulatif' },
+            { id: 'auth', label: '3. Authentification' },
+            { id: 'tracking', label: '4. Suivi' },
+          ].map((item) => (
+            <span
+              key={item.id}
+              className={`rounded-md px-2.5 py-1 ${
+                step === item.id
+                  ? 'bg-[#0B1F3A] text-white dark:bg-white dark:text-[#0B1F3A]'
+                  : 'bg-[#F4F6F9] text-[#64748B] dark:bg-[#0B1F3A]/50 dark:text-slate-400'
+              }`}
+            >
+              {item.label}
+            </span>
+          ))}
+        </div>
       </div>
 
-      <div className="flex flex-wrap gap-1 rounded-lg bg-[#F4F6F9] p-1 dark:bg-[#0B1F3A]">
-        {(
-          [
-            ['internal', 'Entre mes comptes'],
-            ['beneficiary', 'Vers un bénéficiaire'],
-            ['international', 'Transfert international'],
-          ] as const
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setMode(key)}
-            className={`flex-1 rounded-md px-3 py-2 text-xs font-semibold whitespace-nowrap ${
-              mode === key
-                ? 'bg-[#0B1F3A] text-white dark:bg-white dark:text-[#0B1F3A]'
-                : 'text-[#64748B] hover:text-[#0B1F3A] dark:text-slate-300'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {feedback && (
-        <div
-          className={`rounded-lg border px-4 py-3 text-sm ${
-            feedback.type === 'ok'
-              ? 'border-[#0B1F3A]/30 bg-[#F4F6F9] text-[#0B1F3A] dark:border-slate-600 dark:bg-[#142D4E] dark:text-white'
-              : 'border-slate-400 bg-[#F4F6F9] font-medium text-[#0B1F3A] dark:bg-[#142D4E] dark:text-white'
-          }`}
-        >
-          {feedback.text}
+      {error && (
+        <div className="space-y-3 rounded-xl border border-[#0B1F3A]/30 bg-[#F4F6F9] p-4 text-sm text-[#0B1F3A] dark:border-slate-600 dark:bg-[#142D4E] dark:text-white">
+          <div className="flex items-start gap-2.5 font-medium">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+          {inactiveBlocked && onNavigateSupport && (
+            <div>
+              <button
+                type="button"
+                onClick={onNavigateSupport}
+                className="rounded-lg bg-[#0B1F3A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+              >
+                Contacter le service clientèle
+              </button>
+            </div>
+          )}
         </div>
       )}
 
-      <form
-        onSubmit={handleSubmit}
-        className="space-y-5 rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
-      >
-        <div>
-          <label className="mb-1.5 block text-xs font-semibold">Compte émetteur</label>
-          <select
-            value={fromAcc?.id || ''}
-            onChange={(e) => setFromAccountId(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
-          >
-            {activeAccounts.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.label} ({a.currency}) — Dispo : {formatMoney(a.availableBalanceCents, a.currency)}
-              </option>
+      {/* STEP 1: FORM */}
+      {step === 'form' && (
+        <>
+          <div className="flex flex-wrap gap-1 rounded-lg bg-[#F4F6F9] p-1 dark:bg-[#0B1F3A]">
+            {(
+              [
+                ['internal', 'Entre mes comptes'],
+                ['beneficiary', 'Vers un bénéficiaire'],
+                ['international', 'Virement externe / international'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => handleModeChange(key)}
+                className={`flex-1 rounded-md px-3 py-2 text-xs font-semibold whitespace-nowrap ${
+                  mode === key
+                    ? 'bg-[#0B1F3A] text-white dark:bg-white dark:text-[#0B1F3A]'
+                    : 'text-[#64748B] hover:text-[#0B1F3A] dark:text-slate-300'
+                }`}
+              >
+                {label}
+              </button>
             ))}
-          </select>
-        </div>
-
-        {mode === 'internal' && (
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold">Compte destinataire</label>
-            {activeAccounts.length < 2 ? (
-              <p className="text-xs text-[#64748B]">
-                Ouvrez un deuxième compte dans « Mes comptes » pour effectuer des virements internes.
-              </p>
-            ) : (
-              <select
-                value={toAccountId}
-                onChange={(e) => setToAccountId(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
-              >
-                <option value="">Sélectionner un compte...</option>
-                {activeAccounts
-                  .filter((a) => a.id !== fromAcc?.id)
-                  .map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.label} ({a.currency}) — {a.accountNumber}
-                    </option>
-                  ))}
-              </select>
-            )}
           </div>
-        )}
 
-        {mode === 'beneficiary' && (
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold">Bénéficiaire enregistré</label>
-            {beneficiaries.length === 0 ? (
-              <p className="text-xs text-[#64748B]">
-                Aucun bénéficiaire enregistré. Ajoutez-en un depuis l’onglet Bénéficiaires.
-              </p>
-            ) : (
+          <form
+            onSubmit={handlePrepareSummary}
+            className="space-y-5 rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
+          >
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold">Compte émetteur</label>
               <select
-                value={beneficiaryId}
-                onChange={(e) => setBeneficiaryId(e.target.value)}
+                value={fromAcc?.id || ''}
+                onChange={(e) => setFromAccountId(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
               >
-                {beneficiaries.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name} — {b.bankName} ({b.country} · {b.accountRefSim})
+                {usableAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.label} ({a.currency}) — Dispo : {formatMoney(a.availableBalanceCents, a.currency)}
                   </option>
                 ))}
               </select>
+            </div>
+
+            {mode === 'internal' && (
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold">Compte destinataire</label>
+                {usableAccounts.length < 2 ? (
+                  <p className="text-xs text-[#64748B]">
+                    Ouvrez un deuxième compte dans « Mes comptes » pour effectuer des virements internes.
+                  </p>
+                ) : (
+                  <select
+                    value={toAccountId}
+                    onChange={(e) => setToAccountId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+                  >
+                    <option value="">Sélectionner un compte...</option>
+                    {usableAccounts
+                      .filter((a) => a.id !== fromAcc?.id)
+                      .map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.label} ({a.currency}) — {a.accountNumber}
+                        </option>
+                      ))}
+                  </select>
+                )}
+              </div>
+            )}
+
+            {mode === 'beneficiary' && (
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold">
+                  Pré-remplir depuis un bénéficiaire enregistré
+                </label>
+                {beneficiaries.length === 0 ? (
+                  <p className="text-xs text-[#64748B]">
+                    Aucun bénéficiaire enregistré. Saisissez les coordonnées ci-dessous ou ajoutez-en un depuis l’onglet Bénéficiaires.
+                  </p>
+                ) : (
+                  <select
+                    value={beneficiaryId}
+                    onChange={(e) => {
+                      setBeneficiaryId(e.target.value);
+                      applyBeneficiaryPrefill(e.target.value);
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+                  >
+                    <option value="">Sélectionner un bénéficiaire...</option>
+                    {beneficiaries.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name} — {b.bankName} ({b.country} · {b.accountRefSim})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
+
+            {mode !== 'internal' && (
+              <div className="space-y-4 rounded-lg border border-slate-200 bg-[#F4F6F9]/50 p-4 dark:border-slate-700 dark:bg-[#0B1F3A]/30">
+                <div className="text-xs font-bold tracking-wide text-[#0B1F3A] uppercase dark:text-slate-200">
+                  Coordonnées complètes du bénéficiaire et de sa banque
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">
+                      Nom et prénom du bénéficiaire *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={beneficiaryFullName}
+                      onChange={(e) => setBeneficiaryFullName(e.target.value)}
+                      placeholder="Ex : Jean-Luc Moreau"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">
+                      Nom de la banque bénéficiaire *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={bankName}
+                      onChange={(e) => setBankName(e.target.value)}
+                      placeholder="Ex : MCB / BNP Paribas"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">Pays de la banque *</label>
+                    <select
+                      value={bankCountry}
+                      onChange={(e) => setBankCountry(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+                    >
+                      {COUNTRIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">
+                      Code BIC / SWIFT de la banque *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={bicSwift}
+                      onChange={(e) => setBicSwift(e.target.value.toUpperCase())}
+                      placeholder="Ex : MCBLMUMUXXX ou BNPAFRPP"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-tabular text-sm uppercase dark:border-slate-700 dark:bg-[#0B1F3A]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">IBAN *</label>
+                    <input
+                      type="text"
+                      required
+                      value={iban}
+                      onChange={(e) => setIban(e.target.value.toUpperCase())}
+                      placeholder="Ex : MU17BOMM0101101030300200000MUR"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-tabular text-sm uppercase dark:border-slate-700 dark:bg-[#0B1F3A]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">
+                      Numéro de compte (si nécessaire)
+                    </label>
+                    <input
+                      type="text"
+                      value={accountNumber}
+                      onChange={(e) => setAccountNumber(e.target.value)}
+                      placeholder="Numéro de compte local"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-tabular text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">
+                    Adresse de la banque (si nécessaire)
+                  </label>
+                  <input
+                    type="text"
+                    value={bankAddress}
+                    onChange={(e) => setBankAddress(e.target.value)}
+                    placeholder="Rue, code postal, ville de l’agence bénéficiaire"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold">Montant du virement *</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="1"
+                  required
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono-tabular text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold">Devise *</label>
+                <select
+                  value={currency}
+                  onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+                >
+                  {CURRENCY_LIST.map((cur) => (
+                    <option key={cur.code} value={cur.code}>
+                      {cur.code} – {cur.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold">Motif du virement *</label>
+                <input
+                  type="text"
+                  required
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold">Référence facultative</label>
+                <input
+                  type="text"
+                  value={optionalReference}
+                  onChange={(e) => setOptionalReference(e.target.value)}
+                  placeholder="N° de facture ou référence client"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+                />
+              </div>
+            </div>
+
+            {fromAcc && debitFromAccountPreview && currency !== fromAcc.currency && (
+              <div className="rounded-lg border border-slate-200 bg-[#F4F6F9] p-3.5 text-xs text-[#0B1F3A] dark:border-slate-700 dark:bg-[#142D4E] dark:text-slate-100">
+                Montant estimé débité sur votre compte ({fromAcc.currency}, taux {debitFromAccountPreview.rate}) :{' '}
+                <span className="font-mono-tabular font-bold">
+                  {formatMoney(debitFromAccountPreview.convertedCents, fromAcc.currency)}
+                </span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={!fromAcc}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-3 text-sm font-semibold text-white hover:bg-[#142D4E] disabled:opacity-60 dark:bg-white dark:text-[#0B1F3A]"
+            >
+              <ArrowLeftRight className="h-4 w-4" />
+              <span>Vérifier le récapitulatif</span>
+            </button>
+          </form>
+        </>
+      )}
+
+      {/* STEP 2: SUMMARY */}
+      {step === 'summary' && fromAcc && (
+        <div className="space-y-5 rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+          <div className="border-b border-slate-200 pb-4 dark:border-slate-700">
+            <h3 className="font-display text-lg font-bold text-[#0B1F3A] dark:text-white">
+              Récapitulatif détaillé du virement
+            </h3>
+            <p className="mt-1 text-xs text-[#64748B]">
+              Vérifiez attentivement l’ensemble des coordonnées bancaires avant de confirmer.
+            </p>
+          </div>
+
+          <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-[#F4F6F9]/50 text-sm dark:divide-slate-800 dark:border-slate-700 dark:bg-[#0B1F3A]/50">
+            <div className="flex justify-between gap-4 px-4 py-3">
+              <span className="text-xs text-[#64748B]">Compte émetteur</span>
+              <span className="text-right font-semibold">
+                {fromAcc.label} ({fromAcc.accountNumber})
+              </span>
+            </div>
+            <div className="flex justify-between gap-4 px-4 py-3">
+              <span className="text-xs text-[#64748B]">Bénéficiaire</span>
+              <span className="text-right font-semibold">{summaryRecipientName}</span>
+            </div>
+            <div className="flex justify-between gap-4 px-4 py-3">
+              <span className="text-xs text-[#64748B]">Banque bénéficiaire</span>
+              <span className="text-right">
+                {summaryBankName} ({summaryBankCountry})
+              </span>
+            </div>
+            <div className="flex justify-between gap-4 px-4 py-3">
+              <span className="text-xs text-[#64748B]">IBAN</span>
+              <span className="text-right font-mono-tabular font-semibold">{summaryIban}</span>
+            </div>
+            {accountNumber.trim() && (
+              <div className="flex justify-between gap-4 px-4 py-3">
+                <span className="text-xs text-[#64748B]">Numéro de compte</span>
+                <span className="text-right font-mono-tabular">{accountNumber.trim()}</span>
+              </div>
+            )}
+            <div className="flex justify-between gap-4 px-4 py-3">
+              <span className="text-xs text-[#64748B]">Code BIC / SWIFT</span>
+              <span className="text-right font-mono-tabular font-semibold">{summaryBic}</span>
+            </div>
+            {bankAddress.trim() && (
+              <div className="flex justify-between gap-4 px-4 py-3">
+                <span className="text-xs text-[#64748B]">Adresse de la banque</span>
+                <span className="text-right">{bankAddress.trim()}</span>
+              </div>
+            )}
+            <div className="flex justify-between gap-4 px-4 py-3">
+              <span className="text-xs text-[#64748B]">Montant saisi</span>
+              <span className="text-right font-mono-tabular font-bold text-[#0B1F3A] dark:text-white">
+                {formatMoney(rawTransferCents, currency)}
+              </span>
+            </div>
+            {debitFromAccountPreview && (
+              <div className="flex justify-between gap-4 px-4 py-3">
+                <span className="text-xs text-[#64748B]">Montant débité ({fromAcc.currency})</span>
+                <span className="text-right font-mono-tabular font-bold text-[#0B1F3A] dark:text-white">
+                  {formatMoney(debitFromAccountPreview.convertedCents, fromAcc.currency)}
+                </span>
+              </div>
+            )}
+            {internalCreditPreview && toAcc && (
+              <div className="flex justify-between gap-4 px-4 py-3">
+                <span className="text-xs text-[#64748B]">Crédit estimé ({toAcc.label})</span>
+                <span className="text-right font-mono-tabular font-semibold">
+                  {formatMoney(internalCreditPreview.convertedCents, toAcc.currency)}
+                </span>
+              </div>
+            )}
+            <div className="flex justify-between gap-4 px-4 py-3">
+              <span className="text-xs text-[#64748B]">Motif</span>
+              <span className="text-right">{description}</span>
+            </div>
+            {optionalReference.trim() && (
+              <div className="flex justify-between gap-4 px-4 py-3">
+                <span className="text-xs text-[#64748B]">Référence facultative</span>
+                <span className="text-right">{optionalReference.trim()}</span>
+              </div>
             )}
           </div>
-        )}
 
-        {mode === 'international' && (
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold">
-              Destinataire international (Nom, Banque, IBAN/BIC)
-            </label>
-            <input
-              type="text"
-              required
-              value={recipientLabel}
-              onChange={(e) => setRecipientLabel(e.target.value)}
-              placeholder="Ex: Société Horizon — Port-Louis — MU00ADOC..."
-              className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
-            />
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold">
-              Montant ({fromAcc?.currency || 'MUR'})
-            </label>
-            <input
-              type="number"
-              step="0.01"
-              min="1"
-              required
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono-tabular text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
-            />
-          </div>
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold">Motif du virement</label>
-            <input
-              type="text"
-              required
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
-            />
+          <div className="flex flex-wrap gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                setError('');
+                setInactiveBlocked(false);
+                setStep('form');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-4 py-3 text-xs font-semibold text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-700 dark:text-white"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>Modifier</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleProceedToTransfer}
+              className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-3 text-sm font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+            >
+              <ShieldCheck className="h-4 w-4" />
+              <span>Procéder au transfert</span>
+            </button>
           </div>
         </div>
+      )}
 
-        {fxPreview && toAcc && (
-          <div className="rounded-lg border border-slate-200 bg-[#F4F6F9] p-3.5 text-xs text-[#0B1F3A] dark:border-slate-700 dark:bg-[#142D4E] dark:text-slate-100">
-            Conversion indicative (taux {fxPreview.rate}) : le compte destinataire sera crédité de{' '}
-            <span className="font-mono-tabular font-bold">
-              {formatMoney(fxPreview.convertedCents, toAcc.currency)}
-            </span>
-            .
-          </div>
-        )}
-
-        <label className="flex items-start gap-2.5 text-xs text-[#64748B] dark:text-slate-300">
-          <input
-            type="checkbox"
-            checked={confirmed}
-            onChange={(e) => setConfirmed(e.target.checked)}
-            className="mt-0.5 rounded border-slate-300"
-          />
-          <span>
-            Je confirme l’exécution de ce virement dans mon espace ADOCREDIT BANK.
-          </span>
-        </label>
-
-        <button
-          type="submit"
-          disabled={loading || !fromAcc}
-          className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-3 text-sm font-semibold text-white hover:bg-[#142D4E] disabled:opacity-60 dark:bg-white dark:text-[#0B1F3A]"
+      {/* STEP 3: STRONG AUTHENTICATION (PERSONAL 6-DIGIT PIN + OPTIONAL EMAIL OTP) */}
+      {step === 'auth' && fromAcc && (
+        <form
+          onSubmit={handleConfirmTransfer}
+          className="space-y-5 rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
         >
-          <ArrowLeftRight className="h-4 w-4" />
-          <span>{loading ? 'Exécution...' : 'Effectuer le virement'}</span>
-        </button>
-      </form>
+          <div className="flex items-start gap-3 border-b border-slate-200 pb-4 dark:border-slate-700">
+            <Lock className="mt-0.5 h-5 w-5 shrink-0 text-[#0B1F3A] dark:text-white" />
+            <div>
+              <h3 className="font-display text-lg font-bold text-[#0B1F3A] dark:text-white">
+                Authentification forte du virement
+              </h3>
+              <p className="mt-1 text-xs text-[#64748B]">
+                Confirmez l’ordre de virement de{' '}
+                <span className="font-mono-tabular font-semibold text-[#0B1F3A] dark:text-white">
+                  {formatMoney(rawTransferCents, currency)}
+                </span>{' '}
+                en faveur de <span className="font-semibold">{summaryRecipientName}</span> avec votre code PIN personnel.
+              </p>
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold">
+              Code PIN personnel (6 chiffres) *
+            </label>
+            <input
+              type="password"
+              inputMode="numeric"
+              required
+              maxLength={6}
+              pattern="\d{6}"
+              value={pin}
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="••••••"
+              className="w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-center font-mono-tabular text-xl font-bold tracking-[0.4em] text-[#0B1F3A] focus:border-[#0B1F3A] focus:outline-none dark:border-slate-700 dark:bg-[#0B1F3A] dark:text-white"
+            />
+          </div>
+
+          <div className="rounded-lg border border-slate-200 bg-[#F4F6F9]/70 p-4 dark:border-slate-700 dark:bg-[#0B1F3A]/40">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#0B1F3A] dark:text-slate-200">
+                Double vérification facultative par e-mail
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowEmailOtp((v) => !v)}
+                className="text-xs font-semibold text-[#142D4E] hover:underline dark:text-sky-300"
+              >
+                {showEmailOtp ? 'Masquer' : 'Ajouter un code OTP par e-mail'}
+              </button>
+            </div>
+
+            {showEmailOtp && (
+              <div className="mt-3 space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={otpLoading}
+                    onClick={handleRequestEmailOtp}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#0B1F3A] bg-white px-3 py-2 text-xs font-semibold text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-500 dark:bg-[#0B1F3A] dark:text-white"
+                  >
+                    <Mail className="h-3.5 w-3.5" />
+                    <span>{otpLoading ? 'Envoi...' : 'Recevoir le code OTP par e-mail'}</span>
+                  </button>
+                  {otpNotice && (
+                    <span className="text-xs font-medium text-[#0B1F3A] dark:text-slate-200">
+                      {otpNotice}
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={emailOtp}
+                  onChange={(e) => setEmailOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="Code OTP e-mail (6 chiffres)"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono-tabular text-sm tracking-[0.3em] dark:border-slate-700 dark:bg-[#0B1F3A]"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setError('');
+                setStep('summary');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-4 py-3 text-xs font-semibold dark:border-slate-700"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>Retour au récapitulatif</span>
+            </button>
+            <button
+              type="submit"
+              disabled={loading || pin.length !== 6}
+              className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-3 text-sm font-semibold text-white hover:bg-[#142D4E] disabled:opacity-60 dark:bg-white dark:text-[#0B1F3A]"
+            >
+              <ShieldCheck className="h-4 w-4" />
+              <span>{loading ? 'Authentification et exécution...' : 'Confirmer le transfert'}</span>
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* STEP 4: VISUAL 6-STAGE PROGRESS TRACKER */}
+      {step === 'tracking' && completedTx && (
+        <div className="space-y-6 rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-700">
+            <div>
+              <div className="font-mono-tabular text-xs font-semibold text-[#64748B]">
+                Référence : {completedTx.reference}
+              </div>
+              <h3 className="mt-1 font-display text-xl font-bold text-[#0B1F3A] dark:text-white">
+                Suivi de l’opération bancaire
+              </h3>
+            </div>
+            <StatusText status={completedTx.status} />
+          </div>
+
+          {/* 6-Stage Progress Stepper */}
+          {(() => {
+            const currentStageIdx = resolveStageIndex(completedTx);
+            const isDoneAll = completedTx.status === 'completed';
+            const isRejected = completedTx.status === 'rejected';
+            return (
+              <div className="space-y-3">
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                  <div
+                    className="h-full rounded-full bg-[#0B1F3A] transition-all duration-300 dark:bg-white"
+                    style={{
+                      width: `${Math.round(((currentStageIdx + 1) / TRANSFER_STAGES_ORDER.length) * 100)}%`,
+                    }}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {TRANSFER_STAGES_ORDER.map((stageKey: TransferStage, idx: number) => {
+                    const reached = idx < currentStageIdx || (idx === currentStageIdx && isDoneAll);
+                    const isCurrentPending = idx === currentStageIdx && !isDoneAll;
+                    return (
+                      <div
+                        key={stageKey}
+                        className={`flex items-start gap-2.5 rounded-lg border p-3 text-xs ${
+                          reached
+                            ? 'border-[#0B1F3A] bg-[#F4F6F9] text-[#0B1F3A] dark:border-white dark:bg-[#142D4E] dark:text-white'
+                            : isCurrentPending
+                            ? 'border-[#0B1F3A] bg-white text-[#0B1F3A] dark:border-sky-300 dark:bg-[#0B1F3A] dark:text-white'
+                            : 'border-slate-200 bg-white text-[#64748B] opacity-65 dark:border-slate-800 dark:bg-[#0B1F3A]/20'
+                        }`}
+                      >
+                        <div className="mt-0.5 shrink-0">
+                          {reached ? (
+                            <CheckCircle2 className="h-4 w-4 text-[#0B1F3A] dark:text-white" />
+                          ) : isCurrentPending ? (
+                            isRejected ? (
+                              <AlertCircle className="h-4 w-4" />
+                            ) : (
+                              <Clock className="h-4 w-4" />
+                            )
+                          ) : (
+                            <span className="flex h-4 w-4 items-center justify-center rounded-full border border-current text-[10px] font-bold">
+                              {idx + 1}
+                            </span>
+                          )}
+                        </div>
+                        <div>
+                          <div className="font-semibold">
+                            {idx + 1}. {TRANSFER_STAGE_LABELS[stageKey]}
+                          </div>
+                          {isCurrentPending && completedTx.pendingReason && (
+                            <div className="mt-1 text-[11px] text-[#64748B] dark:text-slate-300">
+                              {completedTx.pendingReason}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
+          {(completedTx.pendingReason || completedTx.reviewNote) && completedTx.status !== 'completed' && (
+            <div className="rounded-lg border border-slate-200 bg-[#F4F6F9] p-3.5 text-xs text-[#0B1F3A] dark:border-slate-700 dark:bg-[#142D4E] dark:text-slate-100">
+              <span className="font-semibold">Motif / Information : </span>
+              {completedTx.pendingReason || completedTx.reviewNote}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-[#F4F6F9]/50 p-4 text-xs sm:grid-cols-2 dark:border-slate-700 dark:bg-[#0B1F3A]/40">
+            <div>
+              <div className="text-[#64748B]">Bénéficiaire</div>
+              <div className="mt-0.5 font-semibold text-[#0B1F3A] dark:text-white">
+                {completedTx.beneficiaryFullName || summaryRecipientName}
+              </div>
+            </div>
+            <div>
+              <div className="text-[#64748B]">Montant débité</div>
+              <div className="mt-0.5 font-mono-tabular font-bold text-[#0B1F3A] dark:text-white">
+                {formatMoney(completedTx.amountCents, completedTx.currency)}
+              </div>
+            </div>
+            {(completedTx.bankName || completedTx.iban) && (
+              <div>
+                <div className="text-[#64748B]">Banque / IBAN</div>
+                <div className="mt-0.5 font-mono-tabular">
+                  {completedTx.bankName} · {completedTx.iban}
+                </div>
+              </div>
+            )}
+            {completedTx.bicSwift && (
+              <div>
+                <div className="text-[#64748B]">Code BIC / SWIFT</div>
+                <div className="mt-0.5 font-mono-tabular">{completedTx.bicSwift}</div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() =>
+                downloadAuthenticatedFile(
+                  `/api/client/documents/receipt/${completedTx.id}/pdf`,
+                  `Justificatif-${completedTx.reference}.pdf`
+                )
+              }
+              className="inline-flex items-center gap-2 rounded-lg border border-[#0B1F3A] px-4 py-2.5 text-xs font-semibold text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-500 dark:text-white"
+            >
+              <FileText className="h-4 w-4" />
+              <span>Télécharger le justificatif PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={resetWizard}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#0B1F3A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+            >
+              <ArrowLeftRight className="h-4 w-4" />
+              <span>Préparer un autre virement</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -553,26 +1307,30 @@ export function DepositWithdrawView({
   mode,
   accounts,
   onRefresh,
+  onNavigateSupport,
 }: {
   mode: 'deposit' | 'withdraw';
   accounts: BankAccount[];
   onRefresh: () => Promise<void>;
+  onNavigateSupport?: () => void;
 }) {
-  const activeAccounts = accounts.filter((a) => a.status === 'active');
-  const [accountId, setAccountId] = useState(activeAccounts[0]?.id || '');
+  const usableAccounts = accounts.filter((a) => a.status !== 'closed' && a.status !== 'rejected');
+  const [accountId, setAccountId] = useState(usableAccounts[0]?.id || '');
   const [amount, setAmount] = useState('5000');
   const [description, setDescription] = useState(
     mode === 'deposit' ? 'Dépôt de fonds' : 'Retrait de fonds'
   );
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [inactiveBlocked, setInactiveBlocked] = useState(false);
 
-  const selected = activeAccounts.find((a) => a.id === accountId) || activeAccounts[0];
+  const selected = usableAccounts.find((a) => a.id === accountId) || usableAccounts[0];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setFeedback('');
+    setInactiveBlocked(false);
     try {
       const endpoint =
         mode === 'deposit' ? '/api/client/transactions/deposit' : '/api/client/transactions/withdraw';
@@ -589,6 +1347,9 @@ export function DepositWithdrawView({
         `${mode === 'deposit' ? 'Dépôt' : 'Retrait'} enregistré avec succès (${res.transaction.reference}).`
       );
     } catch (err: any) {
+      if (err?.data?.accountInactive) {
+        setInactiveBlocked(true);
+      }
       setFeedback(err.message);
     } finally {
       setLoading(false);
@@ -609,8 +1370,17 @@ export function DepositWithdrawView({
       </div>
 
       {feedback && (
-        <div className="rounded-lg border border-slate-300 bg-[#F4F6F9] px-4 py-3 text-sm text-[#0B1F3A] dark:border-slate-700 dark:bg-[#142D4E] dark:text-white">
-          {feedback}
+        <div className="space-y-3 rounded-lg border border-slate-300 bg-[#F4F6F9] px-4 py-3 text-sm text-[#0B1F3A] dark:border-slate-700 dark:bg-[#142D4E] dark:text-white">
+          <div>{feedback}</div>
+          {inactiveBlocked && onNavigateSupport && (
+            <button
+              type="button"
+              onClick={onNavigateSupport}
+              className="rounded-lg bg-[#0B1F3A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+            >
+              Contacter le service clientèle
+            </button>
+          )}
         </div>
       )}
 
@@ -625,7 +1395,7 @@ export function DepositWithdrawView({
             onChange={(e) => setAccountId(e.target.value)}
             className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
           >
-            {activeAccounts.map((a) => (
+            {usableAccounts.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.label} ({a.currency}) — Solde : {formatMoney(a.availableBalanceCents, a.currency)}
               </option>

@@ -5,6 +5,8 @@ const STATUS_CONFIG: Record<string, { label: string; colorClass: string; icon: '
   completed: { label: 'Terminé', colorClass: 'text-[#0B1F3A] dark:text-slate-100', icon: 'ok' },
   approved: { label: 'Approuvée', colorClass: 'text-[#0B1F3A] dark:text-slate-100', icon: 'ok' },
   pending: { label: 'En attente', colorClass: 'text-[#142D4E] dark:text-slate-300', icon: 'wait' },
+  pending_approval: { label: 'En attente d’approbation', colorClass: 'text-[#142D4E] dark:text-slate-200', icon: 'wait' },
+  inactive: { label: 'Inactif', colorClass: 'text-[#64748B] dark:text-slate-300', icon: 'muted' },
   processing: { label: 'En cours', colorClass: 'text-[#142D4E] dark:text-slate-300', icon: 'wait' },
   submitted: { label: 'Soumise', colorClass: 'text-[#142D4E] dark:text-slate-300', icon: 'wait' },
   under_review: { label: 'En cours d’examen', colorClass: 'text-[#142D4E] dark:text-slate-300', icon: 'wait' },

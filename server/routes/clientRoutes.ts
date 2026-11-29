@@ -4,30 +4,57 @@ import {
   ACCOUNT_TYPE_LABELS,
   CARD_TYPE_LABELS,
   CurrencyCode,
+  INACTIVE_ACCOUNT_OPERATION_ERROR,
   TX_STATUS_LABELS,
   TX_TYPE_LABELS,
+  convertCents,
   formatMoney,
+  normalizeBicSwift,
+  normalizeIban,
+  validateBicSwift,
+  validateIban,
 } from '../../src/shared/banking.ts';
 import { env, isSmtpConfigured } from '../config/env.ts';
 import { bankStore } from '../db/store.ts';
 import { AuthRequest, requireAuth } from '../middleware/auth.ts';
-import { getClientMeta } from '../middleware/security.ts';
-import { buildInstitutionalEmailHtml, sendBankEmail } from '../services/emailService.ts';
+import { createRateLimiter, getClientMeta } from '../middleware/security.ts';
+import {
+  buildInstitutionalEmailHtml,
+  sendBankEmail,
+  sendInstitutionalNotification,
+} from '../services/emailService.ts';
 import {
   generateFinancingPdf,
   generateStatementPdf,
   generateTransactionReceiptPdf,
 } from '../services/pdfService.ts';
 import {
+  generateNumericOtp,
   generateRef,
   generateSimAccountNumber,
   generateSimExpiry,
   generateSimIban,
   generateSimMaskedPan,
+  hashToken,
+  verifyPassword,
 } from '../utils/crypto.ts';
 
 const router = Router();
 router.use(requireAuth);
+
+const transferOtpLimiter = createRateLimiter({
+  keyPrefix: 'transfer-otp',
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 15,
+  message: 'Trop de demandes de code de vérification pour virement. Veuillez patienter.',
+});
+
+function isAccountOperational(
+  user: { status: string },
+  account: { status: string }
+): boolean {
+  return user.status === 'active' && account.status === 'active';
+}
 
 // -----------------------------------------------------------------------------
 // OVERVIEW
@@ -91,6 +118,7 @@ router.post('/accounts', async (req: AuthRequest, res) => {
       currency: currency as CurrencyCode,
       label,
       initialBalanceCents: 0,
+      status: user.status === 'active' ? 'active' : user.status === 'pending_approval' ? 'pending_approval' : 'inactive',
     });
 
     await bankStore.createNotification({
@@ -145,8 +173,11 @@ router.post('/transactions/deposit', async (req: AuthRequest, res) => {
     if (!account || account.userId !== user.id) {
       return res.status(404).json({ error: 'Compte introuvable.' });
     }
-    if (account.status !== 'active') {
-      return res.status(400).json({ error: 'Ce compte n’est pas actif.' });
+    if (!isAccountOperational(user, account)) {
+      return res.status(403).json({
+        error: INACTIVE_ACCOUNT_OPERATION_ERROR,
+        accountInactive: true,
+      });
     }
 
     const amountCents = Math.round(amount * 100);
@@ -205,8 +236,11 @@ router.post('/transactions/withdraw', async (req: AuthRequest, res) => {
     if (!account || account.userId !== user.id) {
       return res.status(404).json({ error: 'Compte introuvable.' });
     }
-    if (account.status !== 'active') {
-      return res.status(400).json({ error: 'Ce compte n’est pas actif.' });
+    if (!isAccountOperational(user, account)) {
+      return res.status(403).json({
+        error: INACTIVE_ACCOUNT_OPERATION_ERROR,
+        accountInactive: true,
+      });
     }
 
     const amountCents = Math.round(amount * 100);
@@ -249,66 +283,247 @@ router.post('/transactions/withdraw', async (req: AuthRequest, res) => {
   }
 });
 
+router.post('/transactions/transfer/request-otp', transferOtpLimiter, async (req: AuthRequest, res) => {
+  try {
+    const user = req.user!;
+    const fromAccountId = String(req.body?.fromAccountId || '');
+    if (fromAccountId) {
+      const acc = await bankStore.getAccountById(fromAccountId);
+      if (!acc || acc.userId !== user.id) {
+        return res.status(404).json({ error: 'Compte source introuvable.' });
+      }
+      if (!isAccountOperational(user, acc)) {
+        return res.status(403).json({ error: INACTIVE_ACCOUNT_OPERATION_ERROR, accountInactive: true });
+      }
+    } else if (user.status !== 'active') {
+      return res.status(403).json({ error: INACTIVE_ACCOUNT_OPERATION_ERROR, accountInactive: true });
+    }
+
+    if (!isSmtpConfigured) {
+      return res.status(503).json({
+        error:
+          "Le service d'envoi d'e-mails n'est pas configuré sur le serveur. Veuillez utiliser votre code PIN personnel.",
+      });
+    }
+
+    const latest = await bankStore.getLatestOtp(user.id, 'transfer_verification');
+    if (latest) {
+      const elapsedSec = (Date.now() - new Date(latest.createdAt).getTime()) / 1000;
+      if (elapsedSec < 30) {
+        return res.status(429).json({
+          error: `Veuillez patienter ${Math.ceil(30 - elapsedSec)} secondes avant de demander un nouveau code.`,
+        });
+      }
+    }
+
+    const otp = generateNumericOtp(6);
+    const otpRecord = await bankStore.createOtpCode({
+      userId: user.id,
+      email: user.email,
+      purpose: 'transfer_verification',
+      codeHash: hashToken(otp),
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      maxAttempts: 5,
+    });
+
+    const mailRes = await sendBankEmail({
+      to: user.email,
+      subject: 'ADOCREDIT BANK — Code de confirmation de virement',
+      text: `Bonjour ${user.firstName}, votre code OTP de confirmation de virement est : ${otp} (valide 10 minutes).`,
+      html: buildInstitutionalEmailHtml(
+        'Confirmation de virement bancaire',
+        [
+          `Bonjour ${user.firstName} ${user.lastName},`,
+          'Vous avez demandé un code de vérification supplémentaire pour confirmer un virement bancaire :',
+        ],
+        otp
+      ),
+    });
+
+    if (!mailRes.sent) {
+      await bankStore.consumeOtp(otpRecord.id);
+      return res.status(502).json({
+        error: mailRes.error || "Impossible d'envoyer le code de confirmation par e-mail.",
+      });
+    }
+
+    res.json({
+      message: 'Un code de confirmation à 6 chiffres a été envoyé à votre adresse e-mail.',
+    });
+  } catch (err) {
+    console.error('[TRANSFER-OTP-ERROR]', err);
+    res.status(500).json({ error: "Impossible d'envoyer le code de confirmation." });
+  }
+});
+
 const transferSchema = z.object({
   mode: z.enum(['internal', 'beneficiary', 'international']),
   fromAccountId: z.string().uuid(),
-  toAccountId: z.string().uuid().optional(),
-  beneficiaryId: z.string().uuid().optional(),
-  recipientLabel: z.string().trim().max(160).optional(),
-  amount: z.number().positive().max(10_000_000),
-  description: z.string().trim().min(2).max(200),
+  toAccountId: z.string().uuid().optional().nullable(),
+  beneficiaryId: z.string().uuid().optional().nullable(),
+  beneficiaryFullName: z.string().trim().max(160).optional().default(''),
+  bankName: z.string().trim().max(160).optional().default(''),
+  bankCountry: z.string().trim().max(100).optional().default(''),
+  iban: z.string().trim().max(64).optional().default(''),
+  accountNumber: z.string().trim().max(64).optional().default(''),
+  bicSwift: z.string().trim().max(24).optional().default(''),
+  bankAddress: z.string().trim().max(240).optional().default(''),
+  amount: z.number().positive('Le montant doit être supérieur à zéro').max(10_000_000),
+  currency: z.enum(['MUR', 'EUR', 'USD', 'GBP', 'CHF']).optional(),
+  description: z.string().trim().min(2, 'Le motif du virement est requis').max(200),
+  optionalReference: z.string().trim().max(120).optional().default(''),
+  pin: z.string().trim().regex(/^\d{6}$/, 'Le code PIN personnel à 6 chiffres est requis pour confirmer le virement.'),
+  emailOtp: z.string().trim().regex(/^\d{6}$/).optional(),
+  idempotencyKey: z.string().trim().min(8).max(100).optional(),
 });
 
 router.post('/transactions/transfer', async (req: AuthRequest, res) => {
   try {
     const parsed = transferSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Paramètres de virement invalides.' });
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Paramètres de virement invalides.',
+      });
     }
-    const { mode, fromAccountId, toAccountId, beneficiaryId, recipientLabel, amount, description } =
-      parsed.data;
+    const d = parsed.data;
     const user = req.user!;
-    const fromAccount = await bankStore.getAccountById(fromAccountId);
+    const meta = getClientMeta(req);
+
+    const fromAccount = await bankStore.getAccountById(d.fromAccountId);
     if (!fromAccount || fromAccount.userId !== user.id) {
       return res.status(404).json({ error: 'Compte source introuvable.' });
     }
-    if (fromAccount.status !== 'active') {
-      return res.status(400).json({ error: 'Compte source inactif ou suspendu.' });
+    if (!isAccountOperational(user, fromAccount)) {
+      await bankStore.recordAuditLog({
+        actorUserId: user.id,
+        actorEmail: user.email,
+        action: 'transaction.transfer_blocked_inactive',
+        operationType: 'transaction',
+        outcome: 'denied',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        detailsJson: { userStatus: user.status, accountStatus: fromAccount.status },
+      });
+      return res.status(403).json({
+        error: INACTIVE_ACCOUNT_OPERATION_ERROR,
+        accountInactive: true,
+      });
     }
 
-    const amountCents = Math.round(amount * 100);
+    // Strong authentication: verify 6-digit personal PIN
+    const validPin = user.pinHash ? await verifyPassword(d.pin, user.pinHash) : false;
+    if (!validPin) {
+      await bankStore.recordAuditLog({
+        actorUserId: user.id,
+        actorEmail: user.email,
+        action: 'transaction.transfer_pin_check',
+        operationType: 'transaction',
+        outcome: 'denied',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        detailsJson: { fromAccountId: fromAccount.id },
+      });
+      return res.status(401).json({ error: 'Code PIN personnel à 6 chiffres incorrect.' });
+    }
+
+    // Optional real email OTP check when supplied
+    if (d.emailOtp) {
+      const otpRecord = await bankStore.getLatestOtp(user.id, 'transfer_verification');
+      if (
+        !otpRecord ||
+        new Date(otpRecord.expiresAt).getTime() <= Date.now() ||
+        otpRecord.attempts >= otpRecord.maxAttempts
+      ) {
+        return res.status(400).json({ error: 'Code de vérification e-mail expiré ou invalide.' });
+      }
+      if (hashToken(d.emailOtp) !== otpRecord.codeHash) {
+        const attempts = await bankStore.incrementOtpAttempts(otpRecord.id);
+        return res.status(400).json({
+          error: `Code OTP e-mail incorrect. Tentatives restantes : ${Math.max(0, otpRecord.maxAttempts - attempts)}.`,
+        });
+      }
+      await bankStore.consumeOtp(otpRecord.id);
+    }
+
+    const reqCurrency = (d.currency || fromAccount.currency) as CurrencyCode;
+    const rawCents = Math.round(d.amount * 100);
+    const amountCents =
+      reqCurrency === fromAccount.currency
+        ? rawCents
+        : convertCents(rawCents, reqCurrency, fromAccount.currency).convertedCents;
+
     let finalToAccountId: string | null = null;
     let finalBeneficiaryId: string | null = null;
     let opType: 'internal_transfer' | 'beneficiary_transfer' | 'international_transfer' =
       'internal_transfer';
-    let fullDesc = description;
 
-    if (mode === 'internal') {
-      if (!toAccountId || toAccountId === fromAccountId) {
+    let beneficiaryFullName = d.beneficiaryFullName.trim();
+    let bankName = d.bankName.trim();
+    let bankCountry = d.bankCountry.trim();
+    let iban = d.iban ? normalizeIban(d.iban) : '';
+    let accountNumber = d.accountNumber.trim();
+    let bicSwift = d.bicSwift ? normalizeBicSwift(d.bicSwift) : '';
+    const bankAddress = d.bankAddress.trim();
+    const optionalReference = d.optionalReference.trim();
+
+    if (d.mode === 'internal') {
+      if (!d.toAccountId || d.toAccountId === d.fromAccountId) {
         return res.status(400).json({ error: 'Veuillez sélectionner un compte destinataire distinct.' });
       }
-      const toAcc = await bankStore.getAccountById(toAccountId);
+      const toAcc = await bankStore.getAccountById(d.toAccountId);
       if (!toAcc || toAcc.userId !== user.id) {
         return res.status(404).json({ error: 'Compte destinataire introuvable.' });
       }
+      if (toAcc.status !== 'active') {
+        return res.status(403).json({
+          error: INACTIVE_ACCOUNT_OPERATION_ERROR,
+          accountInactive: true,
+        });
+      }
       finalToAccountId = toAcc.id;
       opType = 'internal_transfer';
-      fullDesc = `${description} → ${toAcc.label}`;
-    } else if (mode === 'beneficiary') {
-      if (!beneficiaryId) {
-        return res.status(400).json({ error: 'Veuillez sélectionner un bénéficiaire.' });
-      }
-      const ben = await bankStore.getBeneficiaryById(beneficiaryId);
-      if (!ben || ben.userId !== user.id) {
-        return res.status(404).json({ error: 'Bénéficiaire introuvable.' });
-      }
-      finalBeneficiaryId = ben.id;
-      opType = 'beneficiary_transfer';
-      fullDesc = `${description} → ${ben.name} (${ben.accountRefSim})`;
+      beneficiaryFullName = beneficiaryFullName || `${user.firstName} ${user.lastName}`;
+      bankName = bankName || 'ADOCREDIT BANK';
+      bankCountry = bankCountry || user.country;
+      iban = iban || toAcc.ibanSim;
+      accountNumber = accountNumber || toAcc.accountNumber;
+      bicSwift = bicSwift || 'ADCRFRPPXXX';
     } else {
-      opType = 'international_transfer';
-      fullDesc = `${description}${recipientLabel ? ` → ${recipientLabel}` : ''}`;
+      if (d.mode === 'beneficiary' && d.beneficiaryId) {
+        const ben = await bankStore.getBeneficiaryById(d.beneficiaryId);
+        if (!ben || ben.userId !== user.id) {
+          return res.status(404).json({ error: 'Bénéficiaire introuvable.' });
+        }
+        finalBeneficiaryId = ben.id;
+        beneficiaryFullName = beneficiaryFullName || ben.name;
+        bankName = bankName || ben.bankName;
+        bankCountry = bankCountry || ben.country;
+        iban = iban || normalizeIban(ben.accountRefSim);
+        opType = 'beneficiary_transfer';
+      } else {
+        opType = d.mode === 'beneficiary' ? 'beneficiary_transfer' : 'international_transfer';
+      }
+
+      if (beneficiaryFullName.length < 2) {
+        return res.status(400).json({ error: 'Le nom et prénom du bénéficiaire sont obligatoires.' });
+      }
+      if (bankName.length < 2) {
+        return res.status(400).json({ error: 'Le nom de la banque bénéficiaire est obligatoire.' });
+      }
+      if (bankCountry.length < 2) {
+        return res.status(400).json({ error: 'Le pays de la banque bénéficiaire est obligatoire.' });
+      }
+      if (!iban || !validateIban(iban)) {
+        return res.status(400).json({ error: 'Format IBAN invalide. Vérifiez les caractères saisis.' });
+      }
+      if (!bicSwift || !validateBicSwift(bicSwift)) {
+        return res.status(400).json({ error: 'Format du code BIC/SWIFT invalide (8 ou 11 caractères alphanumériques).' });
+      }
     }
+
+    const fullDesc = `${d.description} → ${beneficiaryFullName}${
+      reqCurrency !== fromAccount.currency ? ` (${formatMoney(rawCents, reqCurrency)})` : ''
+    }`;
 
     const tx = await bankStore.executeAtomicTransaction({
       reference: generateRef('VIR'),
@@ -320,6 +535,43 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
       amountCents,
       currency: fromAccount.currency,
       description: fullDesc,
+      beneficiaryFullName,
+      bankName,
+      bankCountry,
+      iban,
+      accountNumber,
+      bicSwift,
+      bankAddress,
+      optionalReference,
+      idempotencyKey: d.idempotencyKey || null,
+    });
+
+    const mailRes = await sendInstitutionalNotification({
+      to: user.email,
+      subject: `ADOCREDIT BANK — ${
+        tx.status === 'pending' ? 'Virement en attente de validation' : 'Confirmation de virement'
+      } (${tx.reference})`,
+      title:
+        tx.status === 'pending'
+          ? 'Virement enregistré — En attente de validation'
+          : 'Virement bancaire exécuté',
+      paragraphs: [
+        `Bonjour ${user.firstName} ${user.lastName},`,
+        tx.status === 'pending'
+          ? 'Votre ordre de virement a été authentifié et enregistré. Il fait actuellement l’objet d’un contrôle administratif avant exécution définitive.'
+          : 'Votre ordre de virement a été authentifié, vérifié et exécuté avec succès.',
+      ],
+      summaryRows: [
+        { label: 'Référence', value: tx.reference },
+        { label: 'Bénéficiaire', value: beneficiaryFullName },
+        { label: 'Banque bénéficiaire', value: `${bankName} (${bankCountry})` },
+        { label: 'IBAN', value: iban },
+        { label: 'Code BIC / SWIFT', value: bicSwift },
+        { label: 'Montant débité', value: formatMoney(tx.amountCents, tx.currency) },
+        { label: 'Motif', value: d.description },
+        ...(optionalReference ? [{ label: 'Référence facultative', value: optionalReference }] : []),
+        { label: 'Statut', value: TX_STATUS_LABELS[tx.status] },
+      ],
     });
 
     await bankStore.createNotification({
@@ -327,23 +579,9 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
       category: 'transaction',
       title: tx.status === 'pending' ? 'Virement en attente de validation' : 'Virement exécuté',
       message: `${formatMoney(amountCents, fromAccount.currency)} — ${fullDesc} (${tx.reference}).`,
-      emailSent: isSmtpConfigured,
+      emailSent: mailRes.sent,
     });
 
-    if (isSmtpConfigured) {
-      await sendBankEmail({
-        to: user.email,
-        subject: `ADOCREDIT BANK — Confirmation de virement (${tx.reference})`,
-        text: `Virement de ${formatMoney(amountCents, fromAccount.currency)} (${TX_STATUS_LABELS[tx.status]}).`,
-        html: buildInstitutionalEmailHtml('Opération de virement enregistrée', [
-          `Bonjour ${user.firstName},`,
-          `Votre virement référencé ${tx.reference} d’un montant de ${formatMoney(amountCents, fromAccount.currency)} a été enregistré avec le statut : ${TX_STATUS_LABELS[tx.status]}.`,
-          `Description : ${fullDesc}`,
-        ]),
-      });
-    }
-
-    const meta = getClientMeta(req);
     await bankStore.recordAuditLog({
       actorUserId: user.id,
       actorEmail: user.email,
@@ -352,13 +590,26 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
       outcome: 'success',
       ipAddress: meta.ipAddress,
       userAgent: meta.userAgent,
-      detailsJson: { txId: tx.id, reference: tx.reference, amountCents },
+      detailsJson: {
+        txId: tx.id,
+        reference: tx.reference,
+        amountCents,
+        iban,
+        bicSwift,
+        progressStage: tx.progressStage,
+      },
     });
 
     res.status(201).json({ transaction: tx });
   } catch (err: any) {
     if (err?.message === 'INSUFFICIENT_FUNDS') {
       return res.status(400).json({ error: 'Solde disponible insuffisant pour ce virement.' });
+    }
+    if (err?.message === 'SOURCE_ACCOUNT_UNAVAILABLE' || err?.message === 'TARGET_ACCOUNT_UNAVAILABLE') {
+      return res.status(403).json({
+        error: INACTIVE_ACCOUNT_OPERATION_ERROR,
+        accountInactive: true,
+      });
     }
     res.status(400).json({ error: 'Échec lors de l’exécution du virement.' });
   }
@@ -392,6 +643,12 @@ router.post('/transactions/merchant-payment', async (req: AuthRequest, res) => {
 
     const account = await bankStore.getAccountById(card.accountId);
     if (!account) return res.status(404).json({ error: 'Compte associé introuvable.' });
+    if (!isAccountOperational(user, account)) {
+      return res.status(403).json({
+        error: INACTIVE_ACCOUNT_OPERATION_ERROR,
+        accountInactive: true,
+      });
+    }
 
     const tx = await bankStore.executeAtomicTransaction({
       reference: generateRef('PAY'),
@@ -446,12 +703,14 @@ router.post('/cards', async (req: AuthRequest, res) => {
     if (!account || account.userId !== user.id) {
       return res.status(404).json({ error: 'Compte associé introuvable.' });
     }
-    if (account.status !== 'active') {
-      return res.status(400).json({ error: 'Le compte associé doit être actif.' });
+    if (account.status === 'closed' || account.status === 'rejected' || account.status === 'suspended') {
+      return res.status(400).json({ error: 'Ce compte ne permet pas la demande de carte.' });
     }
 
-    // Virtual & prepaid cards are provisioned immediately; physical debit/premium await admin approval
-    const initialStatus = cardType === 'virtual' || cardType === 'prepaid' ? 'active' : 'pending';
+    // Only operational accounts can auto-provision virtual/prepaid cards; inactive/pending accounts always wait for admin approval
+    const operational = isAccountOperational(user, account);
+    const initialStatus =
+      operational && (cardType === 'virtual' || cardType === 'prepaid') ? 'active' : 'pending';
     const dailyLimitCents =
       cardType === 'premium' ? 50000000 : cardType === 'debit' ? 20000000 : 10000000;
     const monthlyLimitCents = dailyLimitCents * 4;
@@ -471,6 +730,27 @@ router.post('/cards', async (req: AuthRequest, res) => {
       replacedFromCardId: null,
     });
 
+    const mailRes = await sendInstitutionalNotification({
+      to: user.email,
+      subject: `ADOCREDIT BANK — ${
+        initialStatus === 'active' ? 'Nouvelle carte bancaire émise' : 'Demande de carte bancaire reçue'
+      }`,
+      title: initialStatus === 'active' ? 'Carte bancaire activée' : 'Demande de carte enregistrée',
+      paragraphs: [
+        `Bonjour ${user.firstName} ${user.lastName},`,
+        initialStatus === 'active'
+          ? 'Votre carte bancaire ADOCREDIT BANK vient d’être émise et activée.'
+          : 'Votre demande de carte bancaire a bien été enregistrée et sera examinée par notre service administratif.',
+      ],
+      summaryRows: [
+        { label: 'Référence carte', value: card.cardUid },
+        { label: 'Type de carte', value: CARD_TYPE_LABELS[cardType] },
+        { label: 'Numéro masqué', value: card.maskedPanSim },
+        { label: 'Compte rattaché', value: `${account.label} (${account.accountNumber})` },
+        { label: 'Statut', value: initialStatus === 'active' ? 'Active' : "En attente d'approbation" },
+      ],
+    });
+
     await bankStore.createNotification({
       userId: user.id,
       category: 'card',
@@ -481,7 +761,7 @@ router.post('/cards', async (req: AuthRequest, res) => {
       message: `${CARD_TYPE_LABELS[cardType]} (${card.maskedPanSim}) — Statut : ${
         initialStatus === 'active' ? 'Active' : 'En attente de validation'
       }.`,
-      emailSent: false,
+      emailSent: mailRes.sent,
     });
 
     const meta = getClientMeta(req);
@@ -660,12 +940,28 @@ router.post('/financing', async (req: AuthRequest, res) => {
   });
 
   if (!d.saveAsDraft) {
+    const mailRes = await sendInstitutionalNotification({
+      to: user.email,
+      subject: `ADOCREDIT BANK — Demande de financement reçue (${reqRecord.reference})`,
+      title: 'Demande de financement enregistrée',
+      paragraphs: [
+        `Bonjour ${user.firstName} ${user.lastName},`,
+        'Votre demande de financement a bien été reçue par ADOCREDIT BANK et transmise à notre service d’analyse.',
+      ],
+      summaryRows: [
+        { label: 'Référence dossier', value: reqRecord.reference },
+        { label: 'Montant demandé', value: formatMoney(reqRecord.amountCents, reqRecord.currency) },
+        { label: 'Durée', value: `${reqRecord.durationMonths} mois` },
+        { label: 'Objet', value: reqRecord.purpose },
+        { label: 'Statut', value: 'Soumise' },
+      ],
+    });
     await bankStore.createNotification({
       userId: user.id,
       category: 'financing',
       title: 'Demande de financement soumise',
       message: `Votre demande ${reqRecord.reference} (${formatMoney(reqRecord.amountCents, reqRecord.currency)}) est en attente d’examen.`,
-      emailSent: false,
+      emailSent: mailRes.sent,
     });
   }
 
@@ -681,12 +977,27 @@ router.post('/financing/:id/submit', async (req: AuthRequest, res) => {
     return res.status(400).json({ error: 'Ce dossier a déjà été soumis.' });
   }
   const updated = await bankStore.updateFinancingRequest(f.id, { status: 'submitted' });
+  const mailRes = await sendInstitutionalNotification({
+    to: req.user!.email,
+    subject: `ADOCREDIT BANK — Demande de financement transmise (${f.reference})`,
+    title: 'Demande de financement soumise',
+    paragraphs: [
+      `Bonjour ${req.user!.firstName} ${req.user!.lastName},`,
+      'Votre dossier de financement enregistré en brouillon vient d’être transmis pour examen.',
+    ],
+    summaryRows: [
+      { label: 'Référence dossier', value: f.reference },
+      { label: 'Montant demandé', value: formatMoney(f.amountCents, f.currency) },
+      { label: 'Durée', value: `${f.durationMonths} mois` },
+      { label: 'Statut', value: 'Soumise' },
+    ],
+  });
   await bankStore.createNotification({
     userId: req.user!.id,
     category: 'financing',
     title: 'Demande de financement soumise',
     message: `Votre dossier ${f.reference} a été transmis pour examen.`,
-    emailSent: false,
+    emailSent: mailRes.sent,
   });
   res.json({ financingRequest: updated });
 });

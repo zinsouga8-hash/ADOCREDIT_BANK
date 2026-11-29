@@ -64,9 +64,9 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
     if (!user) {
       return res.status(401).json({ error: 'Compte utilisateur introuvable.' });
     }
-    if (user.status === 'suspended' || user.status === 'disabled') {
+    if (user.status === 'suspended' || user.status === 'disabled' || user.status === 'rejected') {
       return res.status(403).json({
-        error: 'Votre accès est actuellement suspendu ou désactivé par l’administration.',
+        error: 'Votre accès est actuellement suspendu, désactivé ou refusé par l’administration.',
       });
     }
     if (!user.emailVerified) {

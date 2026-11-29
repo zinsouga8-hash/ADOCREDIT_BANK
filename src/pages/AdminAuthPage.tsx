@@ -21,7 +21,7 @@ export function AdminAuthPage({ onReturnPublic }: { onReturnPublic: () => void }
   const [clientCode, setClientCode] = useState('ADM-PRINCIPAL');
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState('support@adocreditbank.com');
   const [bootstrapPassword, setBootstrapPassword] = useState('');
   const [bootstrapPin, setBootstrapPin] = useState('');
   const [bootstrapPasscode, setBootstrapPasscode] = useState('');
@@ -304,7 +304,7 @@ export function AdminAuthPage({ onReturnPublic }: { onReturnPublic: () => void }
                   required
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="ADM-PRINCIPAL ou admin@exemple.com"
+                  placeholder="ADM-PRINCIPAL ou support@adocreditbank.com"
                   className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-[#0B1F3A] focus:border-[#0B1F3A] focus:outline-none dark:border-slate-700 dark:bg-[#060F1D] dark:text-white"
                 />
               </div>

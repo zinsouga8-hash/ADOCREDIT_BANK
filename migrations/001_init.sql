@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS users (
   pin_hash TEXT NOT NULL DEFAULT '',
   preferred_currency VARCHAR(8) NOT NULL DEFAULT 'MUR',
   email_verified BOOLEAN NOT NULL DEFAULT FALSE,
-  status VARCHAR(32) NOT NULL DEFAULT 'pending_verification', -- pending_verification | active | suspended | disabled
+  status VARCHAR(32) NOT NULL DEFAULT 'pending_verification', -- pending_verification | pending_approval | inactive | active | rejected | suspended | disabled
   failed_login_attempts INTEGER NOT NULL DEFAULT 0,
   locked_until TIMESTAMPTZ NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS otp_codes (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NULL REFERENCES users(id) ON DELETE CASCADE,
   email VARCHAR(255) NOT NULL,
-  purpose VARCHAR(40) NOT NULL, -- email_verification | pre_register | password_reset
+  purpose VARCHAR(40) NOT NULL, -- email_verification | password_reset | transfer_verification
   code_hash TEXT NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0,
   max_attempts INTEGER NOT NULL DEFAULT 5,
@@ -94,12 +94,12 @@ CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
 CREATE TABLE IF NOT EXISTS accounts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  account_number VARCHAR(36) NOT NULL UNIQUE, -- Format fictif ADOC-SIM-XXXX
+  account_number VARCHAR(36) NOT NULL UNIQUE, -- Format fictif ADOC-XXXX
   iban_sim VARCHAR(44) NOT NULL UNIQUE,       -- Format fictif FR00ADOC... / MU00ADOC...
   account_type VARCHAR(32) NOT NULL,          -- checking | savings | secondary | multicurrency
   currency VARCHAR(8) NOT NULL DEFAULT 'MUR',
   label VARCHAR(120) NOT NULL,
-  status VARCHAR(24) NOT NULL DEFAULT 'active', -- active | suspended | closed
+  status VARCHAR(24) NOT NULL DEFAULT 'pending_approval', -- pending_approval | inactive | active | rejected | suspended | closed
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -119,7 +119,7 @@ CREATE TABLE IF NOT EXISTS cards (
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   account_id UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   card_uid VARCHAR(36) NOT NULL UNIQUE,
-  masked_pan_sim VARCHAR(32) NOT NULL,        -- Ex: TEST 9999 •••• •••• 4821
+  masked_pan_sim VARCHAR(32) NOT NULL,        -- Ex: ADOC •••• •••• 4821
   card_type VARCHAR(32) NOT NULL,             -- virtual | debit | prepaid | premium
   tier_label VARCHAR(64) NOT NULL,
   holder_name VARCHAR(120) NOT NULL,
@@ -135,7 +135,7 @@ CREATE TABLE IF NOT EXISTS cards (
 CREATE INDEX IF NOT EXISTS idx_cards_user ON cards(user_id);
 CREATE INDEX IF NOT EXISTS idx_cards_account ON cards(account_id);
 
--- 5. BÉNÉFICIAIRES FICTIFS
+-- 5. BÉNÉFICIAIRES
 CREATE TABLE IF NOT EXISTS beneficiaries (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -151,7 +151,7 @@ CREATE TABLE IF NOT EXISTS beneficiaries (
 
 CREATE INDEX IF NOT EXISTS idx_beneficiaries_user ON beneficiaries(user_id);
 
--- 6. MOTEUR DE TRANSACTIONS FICTIVES
+-- 6. MOTEUR DE TRANSACTIONS
 CREATE TABLE IF NOT EXISTS transactions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   reference VARCHAR(48) NOT NULL UNIQUE,
@@ -168,6 +168,17 @@ CREATE TABLE IF NOT EXISTS transactions (
   target_currency VARCHAR(8) NOT NULL,
   description TEXT NOT NULL,
   status VARCHAR(24) NOT NULL DEFAULT 'completed', -- pending | processing | completed | rejected | cancelled
+  beneficiary_full_name VARCHAR(160) NOT NULL DEFAULT '',
+  bank_name VARCHAR(160) NOT NULL DEFAULT '',
+  bank_country VARCHAR(100) NOT NULL DEFAULT '',
+  iban VARCHAR(64) NOT NULL DEFAULT '',
+  account_number VARCHAR(64) NOT NULL DEFAULT '',
+  bic_swift VARCHAR(24) NOT NULL DEFAULT '',
+  bank_address TEXT NOT NULL DEFAULT '',
+  optional_reference VARCHAR(120) NOT NULL DEFAULT '',
+  idempotency_key VARCHAR(100) NULL,
+  progress_stage VARCHAR(32) NULL, -- prepared | authenticating | verifying | pending | validated | completed
+  pending_reason TEXT NOT NULL DEFAULT '',
   reviewed_by UUID NULL REFERENCES users(id) ON DELETE SET NULL,
   review_note TEXT NOT NULL DEFAULT '',
   reversed_by_tx_id UUID NULL REFERENCES transactions(id) ON DELETE SET NULL,
@@ -175,10 +186,23 @@ CREATE TABLE IF NOT EXISTS transactions (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS beneficiary_full_name VARCHAR(160) NOT NULL DEFAULT '';
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS bank_name VARCHAR(160) NOT NULL DEFAULT '';
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS bank_country VARCHAR(100) NOT NULL DEFAULT '';
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS iban VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS account_number VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS bic_swift VARCHAR(24) NOT NULL DEFAULT '';
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS bank_address TEXT NOT NULL DEFAULT '';
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS optional_reference VARCHAR(120) NOT NULL DEFAULT '';
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(100) NULL;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS progress_stage VARCHAR(32) NULL;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS pending_reason TEXT NOT NULL DEFAULT '';
+
 CREATE INDEX IF NOT EXISTS idx_transactions_user ON transactions(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_transactions_from ON transactions(from_account_id);
 CREATE INDEX IF NOT EXISTS idx_transactions_to ON transactions(to_account_id);
 CREATE INDEX IF NOT EXISTS idx_transactions_status ON transactions(status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_idempotency ON transactions(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
 
 -- 7. FINANCEMENTS & CRÉDITS SIMULÉS
 CREATE TABLE IF NOT EXISTS financing_requests (

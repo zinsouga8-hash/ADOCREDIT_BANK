@@ -1,11 +1,18 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { CURRENCIES, CurrencyCode } from '../../src/shared/banking.ts';
-import { isSmtpConfigured } from '../config/env.ts';
+import {
+  CurrencyCode,
+  REGISTRATION_RECEIVED_MESSAGE,
+} from '../../src/shared/banking.ts';
+import { env, isSmtpConfigured } from '../config/env.ts';
 import { bankStore } from '../db/store.ts';
 import { AuthRequest, requireAuth, sanitizeUser } from '../middleware/auth.ts';
 import { createRateLimiter, getClientMeta, verifyCsrfHeader } from '../middleware/security.ts';
-import { buildInstitutionalEmailHtml, sendBankEmail } from '../services/emailService.ts';
+import {
+  buildInstitutionalEmailHtml,
+  sendBankEmail,
+  sendInstitutionalNotification,
+} from '../services/emailService.ts';
 import {
   generateCsrfToken,
   generateNumericOtp,
@@ -72,9 +79,16 @@ router.post('/register/request-email-otp', verifyCsrfHeader, otpLimiter, async (
       }
     }
 
+    if (!isSmtpConfigured) {
+      return res.status(503).json({
+        error:
+          "Le service d'envoi d'e-mails n'est pas configuré sur le serveur. Veuillez configurer SMTP ou Gmail OAuth2 dans Render.",
+      });
+    }
+
     const otp = generateNumericOtp(6);
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-    await bankStore.createOtpCode({
+    const otpRecord = await bankStore.createOtpCode({
       userId: null,
       email,
       purpose: 'email_verification',
@@ -98,6 +112,25 @@ router.post('/register/request-email-otp', verifyCsrfHeader, otpLimiter, async (
       ),
     });
 
+    if (!emailRes.sent) {
+      await bankStore.consumeOtp(otpRecord.id);
+      await bankStore.recordAuditLog({
+        actorUserId: null,
+        actorEmail: email,
+        action: 'user.register_request_otp',
+        operationType: 'auth',
+        outcome: 'error',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        detailsJson: { smtpMode: emailRes.mode },
+      });
+      return res.status(502).json({
+        error:
+          emailRes.error ||
+          "L'envoi de l'e-mail de vérification a échoué. Vérifiez la configuration SMTP ou Gmail OAuth2.",
+      });
+    }
+
     await bankStore.recordAuditLog({
       actorUserId: null,
       actorEmail: email,
@@ -110,12 +143,9 @@ router.post('/register/request-email-otp', verifyCsrfHeader, otpLimiter, async (
     });
 
     res.status(200).json({
-      message: isSmtpConfigured
-        ? 'Un code de vérification à 6 chiffres vient d’être envoyé à votre adresse e-mail.'
-        : 'Code de vérification généré (aperçu local en attente de configuration SMTP).',
+      message: 'Un code de vérification à 6 chiffres vient d’être envoyé à votre adresse e-mail.',
       email,
       smtpMode: emailRes.mode,
-      ...(isSmtpConfigured ? {} : { previewOtp: otp }),
     });
   } catch (err) {
     console.error('[AUTH-PRE-OTP-ERROR]', err);
@@ -261,7 +291,7 @@ router.post('/register/complete', verifyCsrfHeader, authLimiter, async (req, res
       pinHash,
       preferredCurrency: data.preferredCurrency as CurrencyCode,
       emailVerified: true,
-      status: 'active',
+      status: 'pending_approval',
       roles: ['client'],
     });
 
@@ -274,39 +304,64 @@ router.post('/register/complete', verifyCsrfHeader, authLimiter, async (req, res
       currency,
       label: `Compte courant principal (${currency})`,
       initialBalanceCents: 0,
+      status: 'pending_approval',
     });
 
-    // Credit initial simulation welcome balance (~500 EUR equiv) via atomic transaction ledger
-    const rateToEur = CURRENCIES[currency]?.rateToEur ?? 1;
-    const welcomeCents = Math.round((500 / rateToEur) * 100);
-    await bankStore.executeAtomicTransaction({
-      reference: generateRef('TRX'),
-      userId: user.id,
-      toAccountId: account.id,
-      operationType: 'deposit',
-      amountCents: welcomeCents,
-      currency,
-      description: 'Dotation initiale d’ouverture de compte',
+    const clientMailRes = await sendInstitutionalNotification({
+      to: user.email,
+      subject: "ADOCREDIT BANK — Demande d'inscription reçue",
+      title: "Demande d'ouverture de compte enregistrée",
+      paragraphs: [
+        `Bonjour ${user.firstName} ${user.lastName},`,
+        REGISTRATION_RECEIVED_MESSAGE,
+        "Vous pouvez dès à présent vous connecter à votre espace personnel pour consulter votre dossier et préparer vos opérations. L'activation complète sera effectuée après examen par notre service administratif.",
+      ],
+      summaryRows: [
+        { label: 'Identifiant client', value: user.clientCode },
+        { label: 'Titulaire', value: `${user.firstName} ${user.lastName}` },
+        { label: 'Compte attribué', value: `${account.accountNumber} (${account.currency})` },
+        { label: 'IBAN', value: account.ibanSim },
+        { label: 'Statut du dossier', value: "En attente d'approbation" },
+      ],
     });
 
     await bankStore.createNotification({
       userId: user.id,
       category: 'account',
-      title: 'Bienvenue chez ADOCREDIT BANK',
-      message: `Votre espace client (${user.clientCode}) et votre compte courant ${currency} ont été ouverts.`,
-      emailSent: isSmtpConfigured,
+      title: "Demande d'inscription reçue",
+      message: REGISTRATION_RECEIVED_MESSAGE,
+      emailSent: clientMailRes.sent,
     });
 
-    await sendBankEmail({
-      to: user.email,
-      subject: 'ADOCREDIT BANK — Bienvenue dans votre espace client',
-      text: `Bonjour ${user.firstName}, votre compte ADOCREDIT BANK (${user.clientCode}) est ouvert et actif.`,
-      html: buildInstitutionalEmailHtml('Compte client ouvert avec succès', [
-        `Bonjour ${user.firstName} ${user.lastName},`,
-        `Votre adresse e-mail a été confirmée et votre espace personnel est désormais actif. Votre identifiant client unique est ${user.clientCode}.`,
-        'Votre compte courant principal est désormais ouvert et prêt pour vos opérations bancaires quotidiennes.',
-      ]),
-    });
+    const superAdmin = await bankStore.getSingleSuperAdmin();
+    if (superAdmin) {
+      await bankStore.createNotification({
+        userId: superAdmin.id,
+        category: 'admin',
+        title: `Nouvelle inscription client (${user.clientCode})`,
+        message: `${user.firstName} ${user.lastName} (${user.email}) — ${user.country} attend l'approbation administrative.`,
+        emailSent: false,
+      });
+    }
+
+    if (isSmtpConfigured) {
+      await sendInstitutionalNotification({
+        to: env.zohoSupportEmail || 'support@adocreditbank.com',
+        subject: `ADOCREDIT BANK — Nouvelle demande d'inscription (${user.clientCode})`,
+        title: "Nouvelle demande d'ouverture de compte à examiner",
+        paragraphs: [
+          "Une nouvelle demande d'inscription client vient d'être soumise et attend la validation du Super Administrateur.",
+        ],
+        summaryRows: [
+          { label: 'Identifiant client', value: user.clientCode },
+          { label: 'Nom complet', value: `${user.firstName} ${user.lastName}` },
+          { label: 'E-mail', value: user.email },
+          { label: 'Pays', value: user.country },
+          { label: 'Devise choisie', value: currency },
+          { label: 'Statut', value: "En attente d'approbation" },
+        ],
+      });
+    }
 
     const rawToken = generateSessionToken();
     const csrfToken = generateCsrfToken();
@@ -328,11 +383,15 @@ router.post('/register/complete', verifyCsrfHeader, authLimiter, async (req, res
       outcome: 'success',
       ipAddress: meta.ipAddress,
       userAgent: meta.userAgent,
-      detailsJson: { country: user.country, preferredCurrency: user.preferredCurrency },
+      detailsJson: {
+        country: user.country,
+        preferredCurrency: user.preferredCurrency,
+        status: 'pending_approval',
+      },
     });
 
     res.status(201).json({
-      message: 'Votre espace client ADOCREDIT BANK est désormais ouvert.',
+      message: REGISTRATION_RECEIVED_MESSAGE,
       token: rawToken,
       csrfToken,
       user: sanitizeUser(user),
@@ -359,7 +418,7 @@ router.post('/verify-otp', verifyCsrfHeader, otpLimiter, async (req, res) => {
     if (!user) {
       return res.status(404).json({ error: 'Compte introuvable.' });
     }
-    if (user.emailVerified && user.status === 'active') {
+    if (user.emailVerified && user.status !== 'pending_verification') {
       return res.status(400).json({ error: 'Adresse e-mail déjà vérifiée. Veuillez vous connecter.' });
     }
 
@@ -375,9 +434,10 @@ router.post('/verify-otp', verifyCsrfHeader, otpLimiter, async (req, res) => {
     }
 
     await bankStore.consumeOtp(record.id);
-    const activatedUser = await bankStore.updateUser(user.id, {
+    const nextStatus = user.status === 'pending_verification' ? 'pending_approval' : user.status;
+    const updatedUser = await bankStore.updateUser(user.id, {
       emailVerified: true,
-      status: 'active',
+      status: nextStatus,
     });
 
     const rawToken = generateSessionToken();
@@ -392,10 +452,10 @@ router.post('/verify-otp', verifyCsrfHeader, otpLimiter, async (req, res) => {
     });
 
     res.json({
-      message: 'Adresse e-mail confirmée et compte activé.',
+      message: 'Adresse e-mail confirmée avec succès.',
       token: rawToken,
       csrfToken,
-      user: sanitizeUser(activatedUser || user),
+      user: sanitizeUser(updatedUser || user),
     });
   } catch (err) {
     console.error('[AUTH-VERIFY-OTP-ERROR]', err);
@@ -405,6 +465,13 @@ router.post('/verify-otp', verifyCsrfHeader, otpLimiter, async (req, res) => {
 
 router.post('/resend-otp', verifyCsrfHeader, otpLimiter, async (req, res) => {
   try {
+    if (!isSmtpConfigured) {
+      return res.status(503).json({
+        error:
+          "Le service d'envoi d'e-mails n'est pas configuré sur le serveur. Veuillez configurer SMTP ou Gmail OAuth2 dans Render.",
+      });
+    }
+
     const email = String(req.body?.email || '').trim().toLowerCase();
     const purpose = req.body?.purpose === 'password_reset' ? 'password_reset' : 'email_verification';
     if (!email) return res.status(400).json({ error: 'Adresse e-mail requise.' });
@@ -426,7 +493,7 @@ router.post('/resend-otp', verifyCsrfHeader, otpLimiter, async (req, res) => {
 
     const otp = generateNumericOtp(6);
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-    await bankStore.createOtpCode({
+    const otpRecord = await bankStore.createOtpCode({
       userId: user.id,
       email: user.email,
       purpose,
@@ -435,7 +502,7 @@ router.post('/resend-otp', verifyCsrfHeader, otpLimiter, async (req, res) => {
       maxAttempts: 5,
     });
 
-    await sendBankEmail({
+    const mailRes = await sendBankEmail({
       to: user.email,
       subject: 'ADOCREDIT BANK — Nouveau code OTP de vérification',
       text: `Votre nouveau code OTP ADOCREDIT BANK est : ${otp} (valide 10 minutes).`,
@@ -449,9 +516,15 @@ router.post('/resend-otp', verifyCsrfHeader, otpLimiter, async (req, res) => {
       ),
     });
 
+    if (!mailRes.sent) {
+      await bankStore.consumeOtp(otpRecord.id);
+      return res.status(502).json({
+        error: mailRes.error || "L'envoi du code par e-mail a échoué.",
+      });
+    }
+
     res.json({
-      message: 'Un nouveau code OTP a été généré.',
-      ...(isSmtpConfigured ? {} : { previewOtp: otp }),
+      message: 'Un nouveau code de vérification a été envoyé à votre adresse e-mail.',
     });
   } catch (err) {
     console.error('[AUTH-RESEND-OTP-ERROR]', err);
@@ -499,6 +572,12 @@ router.post('/login', verifyCsrfHeader, authLimiter, async (req, res) => {
       });
     }
 
+    if (user.status === 'rejected') {
+      return res.status(403).json({
+        error: "Votre demande d'ouverture de compte n'a pas été retenue. Contactez notre service clientèle pour plus d'informations.",
+      });
+    }
+
     if (user.status === 'suspended' || user.status === 'disabled') {
       return res.status(403).json({ error: 'Ce compte est suspendu ou désactivé.' });
     }
@@ -538,15 +617,21 @@ router.post('/login', verifyCsrfHeader, authLimiter, async (req, res) => {
     });
 
     if (!user.emailVerified || user.status === 'pending_verification') {
+      if (!isSmtpConfigured) {
+        return res.status(503).json({
+          error:
+            "Votre adresse e-mail n'est pas encore vérifiée et le service d'envoi d'e-mails n'est pas configuré sur le serveur.",
+        });
+      }
       const otp = generateNumericOtp(6);
-      await bankStore.createOtpCode({
+      const otpRecord = await bankStore.createOtpCode({
         userId: user.id,
         email: user.email,
         purpose: 'email_verification',
         codeHash: hashToken(otp),
         expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
       });
-      await sendBankEmail({
+      const mailRes = await sendBankEmail({
         to: user.email,
         subject: 'ADOCREDIT BANK — Code OTP de vérification requis',
         text: `Votre code OTP ADOCREDIT BANK est : ${otp}`,
@@ -554,11 +639,16 @@ router.post('/login', verifyCsrfHeader, authLimiter, async (req, res) => {
           `Bonjour ${user.firstName}, veuillez valider votre adresse e-mail avec ce code OTP :`,
         ], otp),
       });
+      if (!mailRes.sent) {
+        await bankStore.consumeOtp(otpRecord.id);
+        return res.status(502).json({
+          error: mailRes.error || "Impossible d'envoyer le code de vérification par e-mail.",
+        });
+      }
       return res.status(403).json({
-        error: 'Votre adresse e-mail doit être vérifiée avant la connexion.',
+        error: 'Votre adresse e-mail doit être vérifiée avant la connexion. Un code a été envoyé à votre boîte e-mail.',
         requiresOtpVerification: true,
         email: user.email,
-        ...(isSmtpConfigured ? {} : { previewOtp: otp }),
       });
     }
 
@@ -610,6 +700,13 @@ router.post('/login', verifyCsrfHeader, authLimiter, async (req, res) => {
 // -----------------------------------------------------------------------------
 router.post('/forgot-password', verifyCsrfHeader, otpLimiter, async (req, res) => {
   try {
+    if (!isSmtpConfigured) {
+      return res.status(503).json({
+        error:
+          "Le service d'envoi d'e-mails n'est pas configuré sur le serveur. Veuillez configurer SMTP ou Gmail OAuth2 dans Render.",
+      });
+    }
+
     const email = String(req.body?.email || '').trim().toLowerCase();
     if (!email) return res.status(400).json({ error: 'Adresse e-mail requise.' });
 
@@ -621,7 +718,7 @@ router.post('/forgot-password', verifyCsrfHeader, otpLimiter, async (req, res) =
     }
 
     const otp = generateNumericOtp(6);
-    await bankStore.createOtpCode({
+    const otpRecord = await bankStore.createOtpCode({
       userId: user.id,
       email: user.email,
       purpose: 'password_reset',
@@ -629,7 +726,7 @@ router.post('/forgot-password', verifyCsrfHeader, otpLimiter, async (req, res) =
       expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
     });
 
-    await sendBankEmail({
+    const mailRes = await sendBankEmail({
       to: user.email,
       subject: 'ADOCREDIT BANK — Réinitialisation de mot de passe',
       text: `Votre code OTP de réinitialisation ADOCREDIT BANK est : ${otp}`,
@@ -643,9 +740,15 @@ router.post('/forgot-password', verifyCsrfHeader, otpLimiter, async (req, res) =
       ),
     });
 
+    if (!mailRes.sent) {
+      await bankStore.consumeOtp(otpRecord.id);
+      return res.status(502).json({
+        error: mailRes.error || "L'envoi du code de réinitialisation par e-mail a échoué.",
+      });
+    }
+
     res.json({
-      message: 'Un code OTP de réinitialisation a été généré.',
-      ...(isSmtpConfigured ? {} : { previewOtp: otp }),
+      message: 'Un code OTP de réinitialisation a été envoyé à votre adresse e-mail.',
     });
   } catch (err) {
     console.error('[AUTH-FORGOT-ERROR]', err);
@@ -777,12 +880,26 @@ router.patch('/profile', requireAuth, async (req: AuthRequest, res) => {
     return res.status(400).json({ error: 'Informations de profil invalides.' });
   }
   const updated = await bankStore.updateUser(req.user!.id, parsed.data);
+  const mailRes = await sendInstitutionalNotification({
+    to: req.user!.email,
+    subject: 'ADOCREDIT BANK — Mise à jour de votre profil',
+    title: 'Modification de vos coordonnées personnelles',
+    paragraphs: [
+      `Bonjour ${req.user!.firstName},`,
+      'Vos coordonnées personnelles associées à votre espace client ADOCREDIT BANK ont été mises à jour.',
+    ],
+    summaryRows: [
+      { label: 'Téléphone', value: parsed.data.phone },
+      { label: 'Adresse', value: parsed.data.address },
+      { label: 'Devise préférée', value: parsed.data.preferredCurrency },
+    ],
+  });
   await bankStore.createNotification({
     userId: req.user!.id,
     category: 'security',
     title: 'Profil mis à jour',
     message: 'Vos coordonnées personnelles ont été actualisées.',
-    emailSent: false,
+    emailSent: mailRes.sent,
   });
   const meta = getClientMeta(req);
   await bankStore.recordAuditLog({
@@ -814,12 +931,22 @@ router.post('/change-password', requireAuth, async (req: AuthRequest, res) => {
   const passwordHash = await hashPassword(parsed.data.newPassword);
   await bankStore.updateUser(req.user!.id, { passwordHash });
   await bankStore.revokeOtherSessions(req.user!.id, req.session!.id);
+  const mailRes = await sendInstitutionalNotification({
+    to: req.user!.email,
+    subject: 'ADOCREDIT BANK — Alerte de sécurité : Mot de passe modifié',
+    title: 'Modification de votre mot de passe',
+    paragraphs: [
+      `Bonjour ${req.user!.firstName},`,
+      'Le mot de passe de votre espace client ADOCREDIT BANK vient d’être modifié. Toutes vos autres sessions actives ont été déconnectées.',
+      "Si vous n'êtes pas à l'origine de cette opération, contactez immédiatement notre service clientèle.",
+    ],
+  });
   await bankStore.createNotification({
     userId: req.user!.id,
     category: 'security',
     title: 'Mot de passe modifié',
     message: 'Votre mot de passe a été modifié et les autres sessions ont été fermées.',
-    emailSent: false,
+    emailSent: mailRes.sent,
   });
   res.json({ message: 'Mot de passe mis à jour avec succès.' });
 });
@@ -845,12 +972,22 @@ router.post('/change-pin', requireAuth, async (req: AuthRequest, res) => {
   await bankStore.updateUser(req.user!.id, { pinHash });
   await bankStore.revokeOtherSessions(req.user!.id, req.session!.id);
   const meta = getClientMeta(req);
+  const mailRes = await sendInstitutionalNotification({
+    to: req.user!.email,
+    subject: 'ADOCREDIT BANK — Alerte de sécurité : Code PIN modifié',
+    title: 'Modification de votre code PIN personnel',
+    paragraphs: [
+      `Bonjour ${req.user!.firstName},`,
+      'Votre code PIN à 6 chiffres a été mis à jour avec succès. Toutes vos autres sessions ont été fermées par mesure de sécurité.',
+      "Si vous n'êtes pas à l'origine de ce changement, contactez immédiatement notre service clientèle.",
+    ],
+  });
   await bankStore.createNotification({
     userId: req.user!.id,
     category: 'security',
     title: 'Code PIN modifié',
     message: 'Votre code PIN de connexion à 6 chiffres a été mis à jour avec succès.',
-    emailSent: false,
+    emailSent: mailRes.sent,
   });
   await bankStore.recordAuditLog({
     actorUserId: req.user!.id,

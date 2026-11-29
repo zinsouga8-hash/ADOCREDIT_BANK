@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight, Building2, CheckCircle2, Lock, Mail, ShieldCheck } from 'lucide-react';
-import { COUNTRIES, CURRENCY_LIST, CurrencyCode } from '../shared/banking.ts';
+import { COUNTRIES, CURRENCY_LIST, CurrencyCode, REGISTRATION_RECEIVED_MESSAGE } from '../shared/banking.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../services/apiClient.ts';
 import type { UserProfile } from '../types/api.ts';
@@ -23,7 +23,12 @@ export function AuthPortal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [previewOtp, setPreviewOtp] = useState<string | null>(null);
+  const [completedRegistration, setCompletedRegistration] = useState<{
+    token: string;
+    csrfToken: string;
+    user: UserProfile;
+    message: string;
+  } | null>(null);
 
   // Login form (accepts email or client code + password + 6-digit PIN)
   const [loginIdentifier, setLoginIdentifier] = useState('');
@@ -96,7 +101,6 @@ export function AuthPortal({
     } catch (err: any) {
       if (err?.data?.requiresOtpVerification) {
         setLegacyOtpEmail(err.data.email || loginIdentifier);
-        setPreviewOtp(err.data.previewOtp || null);
         setNotice('Veuillez saisir le code OTP envoyé à votre adresse e-mail pour activer votre espace.');
         setMode('verify_otp');
       } else {
@@ -116,14 +120,12 @@ export function AuthPortal({
       const res = await apiRequest<{
         message: string;
         email: string;
-        previewOtp?: string;
       }>('/api/auth/register/request-email-otp', {
         method: 'POST',
         body: { email: regEmail },
       });
       setRegEmail(res.email);
       setPreOtpCode('');
-      setPreviewOtp(res.previewOtp || null);
       setNotice(res.message);
       setResendCooldown(30);
       setRegStep('otp_step');
@@ -149,7 +151,6 @@ export function AuthPortal({
         body: { email: regEmail, otp: preOtpCode.trim() },
       });
       setVerificationToken(res.verificationToken);
-      setPreviewOtp(null);
       setNotice(res.message);
       setRegStep('details_step');
     } catch (err: any) {
@@ -178,6 +179,7 @@ export function AuthPortal({
     setLoading(true);
     try {
       const res = await apiRequest<{
+        message?: string;
         token: string;
         csrfToken: string;
         user: UserProfile;
@@ -197,7 +199,12 @@ export function AuthPortal({
           pin: regPin,
         },
       });
-      setSession(res.token, res.csrfToken, res.user);
+      setCompletedRegistration({
+        token: res.token,
+        csrfToken: res.csrfToken,
+        user: res.user,
+        message: res.message || REGISTRATION_RECEIVED_MESSAGE,
+      });
     } catch (err: any) {
       setError(err.message || 'Erreur lors de la création de votre espace client.');
     } finally {
@@ -231,11 +238,10 @@ export function AuthPortal({
     clearFeedback();
     setLoading(true);
     try {
-      const res = await apiRequest<{ message: string; previewOtp?: string }>('/api/auth/forgot-password', {
+      const res = await apiRequest<{ message: string }>('/api/auth/forgot-password', {
         method: 'POST',
         body: { email: forgotEmail },
       });
-      setPreviewOtp(res.previewOtp || null);
       setNotice(res.message);
       setMode('reset');
     } catch (err: any) {
@@ -255,7 +261,6 @@ export function AuthPortal({
         body: { email: forgotEmail, otp: resetOtp.trim(), newPassword: resetNewPass },
       });
       setNotice(res.message);
-      setPreviewOtp(null);
       setMode('login');
       setLoginIdentifier(forgotEmail);
     } catch (err: any) {
@@ -267,7 +272,7 @@ export function AuthPortal({
 
   const switchMode = (next: AuthMode) => {
     clearFeedback();
-    setPreviewOtp(null);
+    setCompletedRegistration(null);
     setMode(next);
     if (next === 'login' || next === 'register') {
       onNavigatePublic(next);
@@ -372,17 +377,6 @@ export function AuthPortal({
             {notice && (
               <div className="mb-5 rounded-lg border border-[#0B1F3A]/20 bg-[#F4F6F9] px-4 py-3 text-sm text-[#0B1F3A] dark:border-slate-700 dark:bg-[#0B1F3A] dark:text-slate-100">
                 {notice}
-              </div>
-            )}
-
-            {previewOtp && (
-              <div className="mb-5 rounded-lg border border-[#0B1F3A] bg-[#F4F6F9] p-4 dark:border-slate-500 dark:bg-[#142D4E]">
-                <div className="text-xs font-semibold text-[#64748B] dark:text-slate-300">
-                  Mode aperçu (SMTP non configuré) — Code OTP de vérification :
-                </div>
-                <div className="mt-1 font-mono-tabular text-2xl font-bold tracking-[0.25em] text-[#0B1F3A] dark:text-white">
-                  {previewOtp}
-                </div>
               </div>
             )}
 
@@ -593,7 +587,6 @@ export function AuthPortal({
                         type="button"
                         onClick={() => {
                           clearFeedback();
-                          setPreviewOtp(null);
                           setRegStep('email_step');
                         }}
                         className="inline-flex items-center gap-1 hover:underline"
@@ -606,7 +599,53 @@ export function AuthPortal({
                 )}
 
                 {/* STEP 3: FULL REGISTRATION DETAILS AFTER EMAIL VERIFICATION */}
-                {regStep === 'details_step' && (
+                {regStep === 'details_step' && completedRegistration && (
+                  <div className="space-y-5 rounded-xl border border-[#0B1F3A]/20 bg-[#F4F6F9] p-6 dark:border-slate-700 dark:bg-[#0B1F3A]">
+                    <div className="flex items-start gap-3">
+                      <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-[#0B1F3A] dark:text-white" />
+                      <div className="space-y-2">
+                        <h3 className="font-display text-lg font-bold text-[#0B1F3A] dark:text-white">
+                          Demande d’ouverture de compte enregistrée
+                        </h3>
+                        <p className="text-sm leading-relaxed text-[#0B1F3A] dark:text-slate-200">
+                          {completedRegistration.message}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-white p-4 text-xs sm:grid-cols-2 dark:border-slate-700 dark:bg-[#060F1D]">
+                      <div>
+                        <div className="text-[#64748B] dark:text-slate-400">Identifiant client</div>
+                        <div className="mt-0.5 font-mono-tabular text-sm font-bold text-[#0B1F3A] dark:text-white">
+                          {completedRegistration.user.clientCode}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[#64748B] dark:text-slate-400">Statut du dossier</div>
+                        <div className="mt-0.5 font-semibold text-[#0B1F3A] dark:text-white">
+                          En attente d’approbation administrative
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSession(
+                          completedRegistration.token,
+                          completedRegistration.csrfToken,
+                          completedRegistration.user
+                        )
+                      }
+                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+                    >
+                      <span>Accéder à mon espace client</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+                  </div>
+                )}
+
+                {regStep === 'details_step' && !completedRegistration && (
                   <form onSubmit={handleCompleteRegister} className="space-y-4">
                     <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-[#F4F6F9] px-3.5 py-2.5 text-xs dark:border-slate-700 dark:bg-[#0B1F3A]">
                       <span className="flex items-center gap-2 font-medium text-[#0B1F3A] dark:text-white">

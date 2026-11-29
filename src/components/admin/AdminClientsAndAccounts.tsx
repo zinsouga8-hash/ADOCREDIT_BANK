@@ -52,6 +52,12 @@ export function AdminClientsView({
   const [clientPin, setClientPin] = useState('');
   const [initialBalance, setInitialBalance] = useState('25000');
 
+  const [initialEndowments, setInitialEndowments] = useState<Record<string, string>>({});
+  const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
+  const [decisionLoadingId, setDecisionLoadingId] = useState<string | null>(null);
+
+  const pendingRegistrations = clients.filter((c) => c.status === 'pending_approval');
+
   const filtered = clients.filter((c) => {
     const q = query.toLowerCase();
     const matchText =
@@ -68,7 +74,41 @@ export function AdminClientsView({
     setSelectedDossier(res);
   };
 
-  const handleStatusChange = async (id: string, status: 'active' | 'suspended' | 'disabled') => {
+  const handleRegistrationDecision = async (id: string, decision: 'approve' | 'reject') => {
+    setFeedback('');
+    setDecisionLoadingId(id);
+    try {
+      const rawAmount = Number(initialEndowments[id] || 0);
+      const initialBalance = Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : 0;
+      await apiRequest(`/api/admin/registrations/${id}/decision`, {
+        method: 'POST',
+        body: {
+          decision,
+          initialBalance,
+          reason:
+            decisionNotes[id]?.trim() ||
+            (decision === 'approve'
+              ? "Dossier d'inscription approuvé par le Super Administrateur"
+              : "Demande d'inscription refusée par le service administratif"),
+        },
+      });
+      await onRefresh();
+      setFeedback(
+        decision === 'approve'
+          ? 'Inscription approuvée : le client et ses comptes sont désormais actifs.'
+          : 'Demande d’inscription refusée.'
+      );
+    } catch (err: any) {
+      setFeedback(err.message);
+    } finally {
+      setDecisionLoadingId(null);
+    }
+  };
+
+  const handleStatusChange = async (
+    id: string,
+    status: 'active' | 'inactive' | 'suspended' | 'disabled' | 'rejected'
+  ) => {
     setFeedback('');
     try {
       await apiRequest(`/api/admin/clients/${id}`, {
@@ -239,6 +279,93 @@ export function AdminClientsView({
         </form>
       )}
 
+      {pendingRegistrations.length > 0 && (
+        <section className="space-y-3 rounded-xl border border-[#0B1F3A]/25 bg-[#F4F6F9] p-5 dark:border-slate-700 dark:bg-[#0B1F3A]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-base font-bold text-[#0B1F3A] dark:text-white">
+                Demandes d’inscription en attente d’approbation ({pendingRegistrations.length})
+              </h3>
+              <p className="text-xs text-[#64748B] dark:text-slate-300">
+                Chaque nouveau dossier est créé avec un solde initial à 0 jusqu’à validation.
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {pendingRegistrations.map((c) => (
+              <div
+                key={c.id}
+                className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-[#060F1D]"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-[#0B1F3A] dark:text-white">
+                        {c.firstName} {c.lastName}
+                      </span>
+                      <span className="font-mono-tabular text-xs text-[#64748B]">
+                        {c.clientCode}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-xs text-[#64748B]">
+                      {c.email} · {c.phone} · {c.country} ({c.preferredCurrency}) · Inscrit le{' '}
+                      {new Date(c.createdAt).toLocaleDateString('fr-FR')}
+                    </div>
+                  </div>
+                  <StatusText status={c.status} />
+                </div>
+
+                {canWrite && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <div className="flex items-center gap-1.5">
+                      <label className="text-[11px] font-semibold text-[#64748B]">
+                        Dotation ({c.preferredCurrency}) :
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        value={initialEndowments[c.id] ?? '0'}
+                        onChange={(e) =>
+                          setInitialEndowments((prev) => ({ ...prev, [c.id]: e.target.value }))
+                        }
+                        className="w-28 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono-tabular text-xs dark:border-slate-700 dark:bg-[#0B1F3A]"
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      placeholder="Note ou motif administratif (optionnel)..."
+                      value={decisionNotes[c.id] ?? ''}
+                      onChange={(e) =>
+                        setDecisionNotes((prev) => ({ ...prev, [c.id]: e.target.value }))
+                      }
+                      className="min-w-[200px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-[#0B1F3A]"
+                    />
+                    <button
+                      type="button"
+                      disabled={decisionLoadingId === c.id}
+                      onClick={() => handleRegistrationDecision(c.id, 'approve')}
+                      className="rounded-lg bg-[#0B1F3A] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#142D4E] disabled:opacity-60 dark:bg-white dark:text-[#0B1F3A]"
+                    >
+                      Approuver & activer
+                    </button>
+                    <button
+                      type="button"
+                      disabled={decisionLoadingId === c.id}
+                      onClick={() => handleRegistrationDecision(c.id, 'reject')}
+                      className="rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-medium hover:bg-[#F4F6F9] disabled:opacity-60 dark:border-slate-700"
+                    >
+                      Refuser
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="relative sm:col-span-2">
           <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-[#64748B]" />
@@ -256,8 +383,11 @@ export function AdminClientsView({
           className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
         >
           <option value="all">Tous les statuts</option>
+          <option value="pending_approval">En attente d’approbation</option>
+          <option value="inactive">Inactifs</option>
           <option value="active">Actifs</option>
           <option value="pending_verification">En attente OTP</option>
+          <option value="rejected">Refusés</option>
           <option value="suspended">Suspendus</option>
           <option value="disabled">Désactivés</option>
         </select>
@@ -306,6 +436,15 @@ export function AdminClientsView({
                       <Eye className="h-3.5 w-3.5" />
                       <span>Fiche</span>
                     </button>
+                    {canWrite && c.status === 'active' && (
+                      <button
+                        type="button"
+                        onClick={() => handleStatusChange(c.id, 'inactive')}
+                        className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
+                      >
+                        Inactiver
+                      </button>
+                    )}
                     {canWrite && c.status !== 'suspended' && (
                       <button
                         type="button"
@@ -647,15 +786,32 @@ export function AdminAccountsView({
                       >
                         Ajuster solde
                       </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleStatusChange(a.id, a.status === 'active' ? 'suspended' : 'active')
-                        }
-                        className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
-                      >
-                        {a.status === 'active' ? 'Suspendre' : 'Activer'}
-                      </button>
+                      {a.status === 'active' ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleStatusChange(a.id, 'inactive')}
+                            className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
+                          >
+                            Inactiver
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStatusChange(a.id, 'suspended')}
+                            className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
+                          >
+                            Suspendre
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleStatusChange(a.id, 'active')}
+                          className="rounded bg-[#0B1F3A] px-2.5 py-1 text-xs font-semibold text-white dark:bg-white dark:text-[#0B1F3A]"
+                        >
+                          Activer
+                        </button>
+                      )}
                     </div>
                   )}
                 </td>
