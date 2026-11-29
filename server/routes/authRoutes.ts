@@ -31,6 +31,7 @@ import {
   verifyEmailVerificationToken,
   verifyPassword,
 } from '../utils/crypto.ts';
+import { clearSessionCookie, setSessionCookie } from '../utils/sessionCookie.ts';
 
 const router = Router();
 
@@ -514,6 +515,7 @@ router.post('/register/complete', verifyCsrfHeader, authLimiter, async (req, res
       },
     });
 
+    setSessionCookie(req, res, rawToken, 24 * 60 * 60 * 1000);
     res.status(201).json({
       message: REGISTRATION_RECEIVED_MESSAGE,
       token: rawToken,
@@ -575,6 +577,7 @@ router.post('/verify-otp', verifyCsrfHeader, otpLimiter, async (req, res) => {
       expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
     });
 
+    setSessionCookie(req, res, rawToken, 24 * 60 * 60 * 1000);
     res.json({
       message: 'Adresse e-mail confirmée avec succès.',
       token: rawToken,
@@ -808,6 +811,7 @@ router.post('/login', verifyCsrfHeader, authLimiter, async (req, res) => {
       detailsJson: { roles: user.roles },
     });
 
+    setSessionCookie(req, res, rawToken, 24 * 60 * 60 * 1000);
     res.json({
       token: rawToken,
       csrfToken,
@@ -947,13 +951,17 @@ router.post('/reset-password', verifyCsrfHeader, otpLimiter, async (req, res) =>
 });
 
 router.get('/me', requireAuth, async (req: AuthRequest, res) => {
-  res.json({ user: sanitizeUser(req.user!) });
+  res.json({
+    user: sanitizeUser(req.user!),
+    csrfToken: req.session!.csrfToken,
+  });
 });
 
 router.post('/logout', requireAuth, async (req: AuthRequest, res) => {
   try {
     const meta = getClientMeta(req);
     await bankStore.revokeSession(req.session!.id);
+    clearSessionCookie(req, res);
     await bankStore.recordAuditLog({
       actorUserId: req.user!.id,
       actorEmail: req.user!.email,

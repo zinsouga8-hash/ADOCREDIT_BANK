@@ -10,7 +10,46 @@ import authRoutes from './server/routes/authRoutes.ts';
 import clientRoutes from './server/routes/clientRoutes.ts';
 import { ensureEnvSuperAdmin } from './server/services/adminInit.ts';
 
+import { SUPPORT_EMAIL, SUPPORT_WHATSAPP_RAW } from './src/shared/banking.ts';
+
 dns.setDefaultResultOrder('ipv4first');
+
+const ALLOWED_EUROPEAN_LANGS = new Set([
+  'fr', 'en', 'es', 'de', 'it', 'pt', 'nl', 'pl', 'ro', 'el', 'sv', 'da', 'fi', 'no',
+  'cs', 'sk', 'hu', 'bg', 'hr', 'sr', 'sl', 'et', 'lv', 'lt', 'uk', 'ru', 'ga', 'mt',
+  'is', 'sq', 'mk', 'bs', 'be', 'ca', 'gl', 'eu', 'cy', 'lb',
+]);
+const serverTranslateCache = new Map<string, string>();
+
+async function translateSingleText(text: string, targetLang: string): Promise<string> {
+  const cacheKey = `${targetLang}::${text}`;
+  const cached = serverTranslateCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3500);
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=fr&tl=${encodeURIComponent(
+      targetLang
+    )}&dt=t&q=${encodeURIComponent(text)}`;
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) return text;
+    const data = (await response.json()) as any;
+    const translated = Array.isArray(data?.[0])
+      ? data[0].map((seg: any) => (Array.isArray(seg) ? String(seg[0] || '') : '')).join('')
+      : text;
+    const finalStr = translated.trim() || text;
+    if (serverTranslateCache.size > 4000) {
+      serverTranslateCache.clear();
+    }
+    serverTranslateCache.set(cacheKey, finalStr);
+    return finalStr;
+  } catch {
+    return text;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 async function startServer() {
   const app = express();
@@ -39,6 +78,7 @@ async function startServer() {
         (!env.isProd && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin));
       if (isAllowed) {
         res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
         res.setHeader(
@@ -57,9 +97,29 @@ async function startServer() {
   // Public runtime metadata (no secrets)
   app.get('/api/public/config', (_req, res) => {
     res.json({
-      supportEmail: env.zohoSupportEmail,
+      supportEmail: env.zohoSupportEmail || SUPPORT_EMAIL,
+      supportWhatsapp: SUPPORT_WHATSAPP_RAW,
       smtpConfigured: isSmtpConfigured,
     });
+  });
+
+  // Integrated European translation endpoint (French source -> target European language)
+  app.post('/api/public/translate', async (req, res) => {
+    const targetLang = String(req.body?.targetLang || '').trim().toLowerCase();
+    const rawTexts = Array.isArray(req.body?.texts) ? req.body.texts : [];
+    if (!ALLOWED_EUROPEAN_LANGS.has(targetLang)) {
+      return res.status(400).json({ error: 'Langue européenne non prise en charge.' });
+    }
+    const texts: string[] = rawTexts
+      .slice(0, 60)
+      .map((t: unknown) => String(t ?? '').slice(0, 500));
+    if (targetLang === 'fr' || texts.length === 0) {
+      return res.json({ translations: texts });
+    }
+    const translations = await Promise.all(
+      texts.map((txt) => (txt.trim() ? translateSingleText(txt, targetLang) : Promise.resolve(txt)))
+    );
+    res.json({ translations });
   });
 
   // Healthcheck endpoint for Render & monitoring

@@ -1,5 +1,5 @@
 export interface AuthCredentials {
-  token: string;
+  token?: string;
   csrfToken: string;
 }
 
@@ -22,6 +22,20 @@ function resolveApiUrl(path: string): string {
   return API_BASE_URL ? `${API_BASE_URL}${path}` : path;
 }
 
+function buildAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+    ...extra,
+  };
+  if (activeCreds?.token) {
+    headers['Authorization'] = `Bearer ${activeCreds.token}`;
+  }
+  if (activeCreds?.csrfToken) {
+    headers['X-CSRF-Token'] = activeCreds.csrfToken;
+  }
+  return headers;
+}
+
 export async function apiRequest<T = any>(
   path: string,
   options: {
@@ -30,21 +44,14 @@ export async function apiRequest<T = any>(
   } = {}
 ): Promise<T> {
   const method = options.method || 'GET';
-  const headers: Record<string, string> = {
-    'X-Requested-With': 'XMLHttpRequest',
-  };
-
-  if (options.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (activeCreds) {
-    headers['Authorization'] = `Bearer ${activeCreds.token}`;
-    headers['X-CSRF-Token'] = activeCreds.csrfToken;
-  }
+  const headers = buildAuthHeaders(
+    options.body !== undefined ? { 'Content-Type': 'application/json' } : {}
+  );
 
   const res = await fetch(resolveApiUrl(path), {
     method,
     headers,
+    credentials: 'include',
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
 
@@ -90,15 +97,13 @@ export async function apiRequest<T = any>(
 }
 
 export async function downloadAuthenticatedFile(path: string, fallbackFilename: string) {
-  const headers: Record<string, string> = {
-    'X-Requested-With': 'XMLHttpRequest',
-  };
-  if (activeCreds) {
-    headers['Authorization'] = `Bearer ${activeCreds.token}`;
-    headers['X-CSRF-Token'] = activeCreds.csrfToken;
-  }
+  const headers = buildAuthHeaders();
 
-  const res = await fetch(resolveApiUrl(path), { method: 'GET', headers });
+  const res = await fetch(resolveApiUrl(path), {
+    method: 'GET',
+    headers,
+    credentials: 'include',
+  });
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
     throw new Error(errData.error || 'Téléchargement impossible.');
@@ -122,15 +127,13 @@ export async function downloadAuthenticatedFile(path: string, fallbackFilename: 
 export async function fetchAuthenticatedBlob(
   path: string
 ): Promise<{ blob: Blob; contentType: string; filename: string }> {
-  const headers: Record<string, string> = {
-    'X-Requested-With': 'XMLHttpRequest',
-  };
-  if (activeCreds) {
-    headers['Authorization'] = `Bearer ${activeCreds.token}`;
-    headers['X-CSRF-Token'] = activeCreds.csrfToken;
-  }
+  const headers = buildAuthHeaders();
 
-  const res = await fetch(resolveApiUrl(path), { method: 'GET', headers });
+  const res = await fetch(resolveApiUrl(path), {
+    method: 'GET',
+    headers,
+    credentials: 'include',
+  });
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
     throw new Error(errData.error || 'Chargement du document impossible.');

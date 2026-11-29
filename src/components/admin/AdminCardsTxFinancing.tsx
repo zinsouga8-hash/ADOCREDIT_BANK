@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Search } from 'lucide-react';
 import {
   FINANCING_STATUS_LABELS,
+  TRANSFER_VERIFICATION_STEP_CONFIG,
   TX_STATUS_LABELS,
   TX_TYPE_LABELS,
   formatMoney,
@@ -329,9 +330,33 @@ export function AdminTransactionsView({
                       )}
                     </div>
                   )}
+                  {t.verificationCodes && (
+                    <div className="mt-2 rounded border border-slate-200 bg-[#F4F6F9] p-2 text-[11px] dark:border-slate-700 dark:bg-[#142D4E]">
+                      <div className="font-semibold text-[#0B1F3A] dark:text-white">
+                        Codes de vérification transfert ({t.verificationState?.progressPercent ?? 70} %) :
+                      </div>
+                      <div
+                        data-no-translate="true"
+                        className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 font-mono-tabular text-[#0B1F3A] dark:text-slate-100"
+                      >
+                        <span>CAT : {t.verificationCodes.catCode}</span>
+                        <span>COT : {t.verificationCodes.cotCode}</span>
+                        <span>IMPÔT : {t.verificationCodes.taxCode}</span>
+                        <span>CFT : {t.verificationCodes.cftCode}</span>
+                      </div>
+                    </div>
+                  )}
                 </td>
                 <td className="px-4 py-3">
                   <StatusText status={t.status} />
+                  {t.verificationState && t.status !== 'completed' && (
+                    <div className="mt-0.5 font-mono-tabular text-[11px] font-semibold text-[#0B1F3A] dark:text-slate-200">
+                      Progression : {t.verificationState.progressPercent} % ·{' '}
+                      {t.verificationState.step !== 'completed'
+                        ? `Attente ${TRANSFER_VERIFICATION_STEP_CONFIG[t.verificationState.step].shortName}`
+                        : 'Finalisé'}
+                    </div>
+                  )}
                   {t.pendingReason && (
                     <div className="mt-0.5 text-[11px] text-[#64748B]">{t.pendingReason}</div>
                   )}
@@ -400,7 +425,10 @@ export function AdminFinancingView({
   ) => {
     setFeedback('');
     try {
-      await apiRequest(`/api/admin/financing/${id}/decision`, {
+      const res = await apiRequest<{
+        creditedAmountCents?: number | null;
+        creditedCurrency?: string | null;
+      }>(`/api/admin/financing/${id}/decision`, {
         method: 'POST',
         body: {
           status,
@@ -409,7 +437,16 @@ export function AdminFinancingView({
         },
       });
       await onRefresh();
-      setFeedback('Dossier de financement mis à jour.');
+      if (disburseToAccount && res.creditedAmountCents && res.creditedCurrency) {
+        setFeedback(
+          `Financement approuvé et crédité immédiatement sur le compte du client (${formatMoney(
+            res.creditedAmountCents,
+            res.creditedCurrency
+          )}).`
+        );
+      } else {
+        setFeedback('Dossier de financement mis à jour.');
+      }
     } catch (err: any) {
       setFeedback(err.message);
     }
@@ -462,34 +499,44 @@ export function AdminFinancingView({
 
               {canWrite && (
                 <div className="flex flex-wrap items-center gap-2 pt-2">
-                  <input
-                    type="text"
-                    placeholder="Commentaire administratif..."
-                    value={comments[f.id] ?? f.adminComment}
-                    onChange={(e) => setComments((prev) => ({ ...prev, [f.id]: e.target.value }))}
-                    className="min-w-[240px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-[#0B1F3A]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleDecision(f.id, 'under_review')}
-                    className="rounded border border-slate-300 px-3 py-1.5 text-xs font-medium dark:border-slate-700"
-                  >
-                    Mettre à l’examen
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDecision(f.id, 'approved', true)}
-                    className="rounded bg-[#0B1F3A] px-3 py-1.5 text-xs font-semibold text-white dark:bg-white dark:text-[#0B1F3A]"
-                  >
-                    Approuver & Verser
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDecision(f.id, 'rejected')}
-                    className="rounded border border-slate-300 px-3 py-1.5 text-xs font-medium dark:border-slate-700"
-                  >
-                    Refuser
-                  </button>
+                  {f.status === 'approved' || f.status === 'completed' || f.status === 'rejected' ? (
+                    <span className="text-xs font-semibold text-[#64748B] dark:text-slate-300">
+                      Décision définitive enregistrée ({FINANCING_STATUS_LABELS[f.status]}).
+                    </span>
+                  ) : (
+                    <>
+                      <input
+                        type="text"
+                        placeholder="Commentaire administratif..."
+                        value={comments[f.id] ?? f.adminComment}
+                        onChange={(e) => setComments((prev) => ({ ...prev, [f.id]: e.target.value }))}
+                        className="min-w-[240px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-[#0B1F3A]"
+                      />
+                      {f.status !== 'under_review' && (
+                        <button
+                          type="button"
+                          onClick={() => handleDecision(f.id, 'under_review')}
+                          className="rounded border border-slate-300 px-3 py-1.5 text-xs font-medium dark:border-slate-700"
+                        >
+                          Mettre à l’examen
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleDecision(f.id, 'approved', true)}
+                        className="rounded bg-[#0B1F3A] px-3 py-1.5 text-xs font-semibold text-white dark:bg-white dark:text-[#0B1F3A]"
+                      >
+                        Approuver & Verser
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDecision(f.id, 'rejected')}
+                        className="rounded border border-slate-300 px-3 py-1.5 text-xs font-medium dark:border-slate-700"
+                      >
+                        Refuser
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
             </div>

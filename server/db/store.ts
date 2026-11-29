@@ -20,12 +20,14 @@ import type {
   DbUser,
   OtpPurpose,
   SystemSettingsMap,
+  TransferVerificationData,
   UserKycData,
 } from './types.ts';
 import {
   CURRENCIES,
   CurrencyCode,
   RoleCode,
+  TRANSFER_VERIFICATION_STEP_CONFIG,
   TransferStage,
   convertCents,
 } from '../../src/shared/banking.ts';
@@ -1354,6 +1356,10 @@ class BankStore {
       idempotencyKey: r.idempotency_key || null,
       progressStage: (r.progress_stage as TransferStage) || null,
       pendingReason: r.pending_reason || '',
+      verificationData:
+        r.verification_data && typeof r.verification_data === 'object' && r.verification_data.step
+          ? (r.verification_data as TransferVerificationData)
+          : null,
       reviewedBy: r.reviewed_by,
       reviewNote: r.review_note || '',
       reversedByTxId: r.reversed_by_tx_id,
@@ -1384,6 +1390,7 @@ class BankStore {
     idempotencyKey?: string | null;
     progressStage?: TransferStage | null;
     pendingReason?: string;
+    verificationData?: TransferVerificationData | null;
     forcePending?: boolean;
     reviewedBy?: string | null;
     reviewNote?: string;
@@ -1427,7 +1434,14 @@ class BankStore {
         if (input.fromAccountId && (!fromAcc || fromAcc.status !== 'active')) {
           throw new Error('SOURCE_ACCOUNT_UNAVAILABLE');
         }
-        if (input.toAccountId && (!toAcc || toAcc.status !== 'active')) {
+        const allowTargetNonActive = input.operationType === 'financing_disbursement';
+        if (
+          input.toAccountId &&
+          (!toAcc ||
+            toAcc.status === 'closed' ||
+            toAcc.status === 'rejected' ||
+            (!allowTargetNonActive && toAcc.status !== 'active'))
+        ) {
           throw new Error('TARGET_ACCOUNT_UNAVAILABLE');
         }
 
@@ -1495,6 +1509,7 @@ class BankStore {
           idempotencyKey: input.idempotencyKey || null,
           progressStage,
           pendingReason,
+          verificationData: input.verificationData || null,
           reviewedBy: input.reviewedBy || null,
           reviewNote: input.reviewNote || '',
           reversedByTxId: null,
@@ -1546,7 +1561,14 @@ class BankStore {
       if (input.fromAccountId && (!fromAcc || fromAcc.status !== 'active')) {
         throw new Error('SOURCE_ACCOUNT_UNAVAILABLE');
       }
-      if (input.toAccountId && (!toAcc || toAcc.status !== 'active')) {
+      const allowTargetNonActive = input.operationType === 'financing_disbursement';
+      if (
+        input.toAccountId &&
+        (!toAcc ||
+          toAcc.status === 'closed' ||
+          toAcc.status === 'rejected' ||
+          (!allowTargetNonActive && toAcc.status !== 'active'))
+      ) {
         throw new Error('TARGET_ACCOUNT_UNAVAILABLE');
       }
 
@@ -1599,9 +1621,9 @@ class BankStore {
            operation_type, amount_cents, currency, exchange_rate, converted_amount_cents, target_currency,
            description, status, beneficiary_full_name, bank_name, bank_country, iban, account_number,
            bic_swift, bank_address, optional_reference, idempotency_key, progress_stage, pending_reason,
-           reviewed_by, review_note
+           verification_data, reviewed_by, review_note
          )
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
          RETURNING *`,
         [
           input.reference,
@@ -1629,11 +1651,199 @@ class BankStore {
           input.idempotencyKey || null,
           progressStage,
           pendingReason,
+          JSON.stringify(input.verificationData || {}),
           input.reviewedBy || null,
           input.reviewNote || '',
         ]
       );
       return this.mapPgTx(ins.rows[0]);
+    });
+  }
+
+  async verifyTransferStepCode(
+    txId: string,
+    userId: string,
+    submittedCode: string
+  ): Promise<{ transaction: DbTransaction; completed: boolean; unlockedPercent: number }> {
+    const cleanInput = submittedCode.trim().toUpperCase().replace(/\s+/g, '');
+    if (!cleanInput) {
+      throw new Error('CODE_REQUIRED');
+    }
+
+    const computeNextState = (vd: TransferVerificationData) => {
+      const currentStep = vd.step;
+      if (currentStep === 'completed') {
+        throw new Error('TX_ALREADY_COMPLETED');
+      }
+      const expected =
+        currentStep === 'cat'
+          ? vd.catCode
+          : currentStep === 'cot'
+          ? vd.cotCode
+          : currentStep === 'tax'
+          ? vd.taxCode
+          : vd.cftCode;
+
+      const a = Buffer.from(cleanInput);
+      const b = Buffer.from(String(expected || '').trim().toUpperCase());
+      const matches = a.length === b.length && crypto.timingSafeEqual(a, b);
+      if (!matches) {
+        return { matched: false as const, currentStep };
+      }
+
+      const nextStep: TransferVerificationData['step'] =
+        currentStep === 'cat'
+          ? 'cot'
+          : currentStep === 'cot'
+          ? 'tax'
+          : currentStep === 'tax'
+          ? 'cft'
+          : 'completed';
+      const nextPercent =
+        nextStep === 'cot'
+          ? 80
+          : nextStep === 'tax'
+          ? 90
+          : nextStep === 'cft'
+          ? 98
+          : 100;
+      const nextProgressStage: TransferStage =
+        nextStep === 'cot'
+          ? 'verifying'
+          : nextStep === 'tax'
+          ? 'pending'
+          : nextStep === 'cft'
+          ? 'validated'
+          : 'completed';
+      const nextPendingReason =
+        nextStep === 'completed'
+          ? ''
+          : TRANSFER_VERIFICATION_STEP_CONFIG[nextStep].promptMessage;
+
+      return {
+        matched: true as const,
+        nextStep,
+        nextPercent,
+        nextProgressStage,
+        nextPendingReason,
+      };
+    };
+
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const tx = s.transactions.find((t) => t.id === txId && t.userId === userId);
+        if (!tx) throw new Error('TX_NOT_FOUND');
+        if (tx.status !== 'pending' && tx.status !== 'processing') {
+          throw new Error('TX_ALREADY_FINALIZED');
+        }
+        if (!tx.verificationData || !tx.verificationData.step) {
+          throw new Error('NO_VERIFICATION_FLOW');
+        }
+
+        const res = computeNextState(tx.verificationData);
+        const now = new Date().toISOString();
+        if (!res.matched) {
+          tx.verificationData = {
+            ...tx.verificationData,
+            failedAttempts: (tx.verificationData.failedAttempts || 0) + 1,
+          };
+          tx.updatedAt = now;
+          const label = TRANSFER_VERIFICATION_STEP_CONFIG[res.currentStep].shortName;
+          throw new Error(`INVALID_CODE:${label}`);
+        }
+
+        tx.verificationData = {
+          ...tx.verificationData,
+          step: res.nextStep,
+          progressPercent: res.nextPercent,
+          ...(res.nextStep === 'completed' ? { completedAt: now } : {}),
+        };
+        tx.progressStage = res.nextProgressStage;
+        tx.pendingReason = res.nextPendingReason;
+        tx.updatedAt = now;
+
+        if (res.nextStep === 'completed') {
+          tx.status = 'completed';
+          const fromAcc = tx.fromAccountId ? s.accounts.find((a) => a.id === tx.fromAccountId) : null;
+          const toAcc = tx.toAccountId ? s.accounts.find((a) => a.id === tx.toAccountId) : null;
+          if (fromAcc) {
+            fromAcc.ledgerBalanceCents = Math.max(0, fromAcc.ledgerBalanceCents - tx.amountCents);
+            fromAcc.updatedAt = now;
+          }
+          if (toAcc) {
+            toAcc.availableBalanceCents += tx.convertedAmountCents;
+            toAcc.updatedAt = now;
+          }
+        }
+
+        return {
+          transaction: { ...tx },
+          completed: res.nextStep === 'completed',
+          unlockedPercent: res.nextPercent,
+        };
+      });
+    }
+
+    return this.withPgTx(async (client) => {
+      const txRes = await client.query(
+        'SELECT * FROM transactions WHERE id = $1 AND user_id = $2 FOR UPDATE',
+        [txId, userId]
+      );
+      if (txRes.rowCount === 0) throw new Error('TX_NOT_FOUND');
+      const raw = txRes.rows[0];
+      if (raw.status !== 'pending' && raw.status !== 'processing') {
+        throw new Error('TX_ALREADY_FINALIZED');
+      }
+      const vd = raw.verification_data as TransferVerificationData | null;
+      if (!vd || !vd.step) {
+        throw new Error('NO_VERIFICATION_FLOW');
+      }
+
+      const res = computeNextState(vd);
+      if (!res.matched) {
+        const updatedVd = { ...vd, failedAttempts: (vd.failedAttempts || 0) + 1 };
+        await client.query(
+          'UPDATE transactions SET verification_data = $1, updated_at = NOW() WHERE id = $2',
+          [JSON.stringify(updatedVd), txId]
+        );
+        const label = TRANSFER_VERIFICATION_STEP_CONFIG[res.currentStep].shortName;
+        throw new Error(`INVALID_CODE:${label}`);
+      }
+
+      const nextVd: TransferVerificationData = {
+        ...vd,
+        step: res.nextStep,
+        progressPercent: res.nextPercent,
+        ...(res.nextStep === 'completed' ? { completedAt: new Date().toISOString() } : {}),
+      };
+      const nextStatus = res.nextStep === 'completed' ? 'completed' : 'pending';
+
+      if (res.nextStep === 'completed') {
+        if (raw.from_account_id) {
+          await client.query(
+            `UPDATE account_balances SET ledger_balance_cents = GREATEST(0, ledger_balance_cents - $1), updated_at = NOW() WHERE account_id = $2`,
+            [raw.amount_cents, raw.from_account_id]
+          );
+        }
+        if (raw.to_account_id) {
+          await client.query(
+            `UPDATE account_balances SET available_balance_cents = available_balance_cents + $1, updated_at = NOW() WHERE account_id = $2`,
+            [raw.converted_amount_cents, raw.to_account_id]
+          );
+        }
+      }
+
+      const upd = await client.query(
+        `UPDATE transactions
+         SET status = $1, progress_stage = $2, pending_reason = $3, verification_data = $4, updated_at = NOW()
+         WHERE id = $5 RETURNING *`,
+        [nextStatus, res.nextProgressStage, res.nextPendingReason, JSON.stringify(nextVd), txId]
+      );
+      return {
+        transaction: this.mapPgTx(upd.rows[0]),
+        completed: res.nextStep === 'completed',
+        unlockedPercent: res.nextPercent,
+      };
     });
   }
 
@@ -1673,6 +1883,14 @@ class BankStore {
           if (toAcc) {
             toAcc.availableBalanceCents += tx.convertedAmountCents;
             toAcc.updatedAt = now;
+          }
+          if (tx.verificationData) {
+            tx.verificationData = {
+              ...tx.verificationData,
+              step: 'completed',
+              progressPercent: 100,
+              completedAt: now,
+            };
           }
         } else {
           if (fromAcc) {
@@ -1731,11 +1949,29 @@ class BankStore {
         }
       }
 
+      let nextVd = tx.verification_data;
+      if (decision === 'approve' && nextVd && typeof nextVd === 'object' && nextVd.step) {
+        nextVd = {
+          ...nextVd,
+          step: 'completed',
+          progressPercent: 100,
+          completedAt: new Date().toISOString(),
+        };
+      }
+
       const upd = await client.query(
         `UPDATE transactions
-         SET status = $1, progress_stage = $2, pending_reason = $3, reviewed_by = $4, review_note = $5, updated_at = NOW()
-         WHERE id = $6 RETURNING *`,
-        [nextStatus, nextProgressStage, nextPendingReason, adminUserId, reviewNote, txId]
+         SET status = $1, progress_stage = $2, pending_reason = $3, verification_data = $4, reviewed_by = $5, review_note = $6, updated_at = NOW()
+         WHERE id = $7 RETURNING *`,
+        [
+          nextStatus,
+          nextProgressStage,
+          nextPendingReason,
+          JSON.stringify(nextVd || {}),
+          adminUserId,
+          reviewNote,
+          txId,
+        ]
       );
       return this.mapPgTx(upd.rows[0]);
     });

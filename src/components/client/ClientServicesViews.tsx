@@ -4,6 +4,7 @@ import {
   CURRENCY_LIST,
   CurrencyCode,
   FINANCING_STATUS_LABELS,
+  SUPPORT_EMAIL,
   TRANSFER_STAGE_LABELS,
   TX_STATUS_LABELS,
   TX_TYPE_LABELS,
@@ -20,6 +21,7 @@ import type {
   SupportTicket,
 } from '../../types/api.ts';
 import { StatusText } from '../StatusText.tsx';
+import { SupportContactCard } from '../SupportContactCard.tsx';
 
 export function TransactionsHistoryView({
   transactions,
@@ -1024,7 +1026,7 @@ export function ProfileSettingsView() {
 
 export function SupportZohoView() {
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
-  const [supportEmail, setSupportEmail] = useState('');
+  const [supportEmail, setSupportEmail] = useState(SUPPORT_EMAIL);
   const [subject, setSubject] = useState('');
   const [category, setCategory] = useState('Comptes & Virements');
   const [message, setMessage] = useState('');
@@ -1080,6 +1082,8 @@ export function SupportZohoView() {
             : 'Transmettez une demande directement à l’assistance ADOCREDIT BANK.'}
         </p>
       </div>
+
+      <SupportContactCard title="Coordonnées directes du service clientèle" />
 
       {feedback && (
         <div className="rounded-lg border border-slate-300 bg-[#F4F6F9] px-4 py-3 text-sm text-[#0B1F3A] dark:border-slate-700 dark:bg-[#142D4E] dark:text-white">

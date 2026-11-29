@@ -203,6 +203,9 @@ export function buildInstitutionalEmailHtml(
         ${codeBlock}
         ${rowsBlock}
         <hr style="border:none;border-top:1px solid #E2E8F0;margin:24px 0 16px;" />
+        <p style="margin:0 0 8px;color:#0B1F3A;font-size:12px;line-height:1.5;">
+          Service client : <a href="mailto:support@adocreditbank.online" style="color:#0B1F3A;font-weight:600;">support@adocreditbank.online</a> · WhatsApp : <a href="https://wa.me/33748270782" style="color:#0B1F3A;font-weight:600;">+33 7 48 27 07 82</a>
+        </p>
         <p style="margin:0;color:#64748B;font-size:12px;line-height:1.5;">
           ADOCREDIT BANK — Banque numérique. Ce message automatique est envoyé depuis ${escapeHtml(DEFAULT_NOREPLY_EMAIL)}. Ne communiquez jamais votre mot de passe, votre code PIN ou vos codes OTP à un tiers.
         </p>
@@ -233,6 +236,7 @@ export async function sendInstitutionalNotification(params: {
     ...(params.summaryRows || []).map((r) => `${r.label} : ${r.value}`),
     '',
     'ADOCREDIT BANK — Banque numérique',
+    'Support : support@adocreditbank.online | WhatsApp : +33 7 48 27 07 82',
     `Message automatique envoyé depuis ${DEFAULT_NOREPLY_EMAIL}`,
   ];
   return sendBankEmail({

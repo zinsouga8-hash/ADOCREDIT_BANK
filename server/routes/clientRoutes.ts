@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import {
@@ -5,6 +6,10 @@ import {
   CARD_TYPE_LABELS,
   CurrencyCode,
   INACTIVE_ACCOUNT_OPERATION_ERROR,
+  SUPPORT_EMAIL,
+  SUPPORT_WHATSAPP_DISPLAY,
+  SUPPORT_WHATSAPP_RAW,
+  TRANSFER_VERIFICATION_STEP_CONFIG,
   TX_STATUS_LABELS,
   TX_TYPE_LABELS,
   convertCents,
@@ -16,6 +21,7 @@ import {
 } from '../../src/shared/banking.ts';
 import { env, isSmtpConfigured } from '../config/env.ts';
 import { bankStore } from '../db/store.ts';
+import type { DbTransaction } from '../db/types.ts';
 import { AuthRequest, requireAuth } from '../middleware/auth.ts';
 import { createRateLimiter, getClientMeta } from '../middleware/security.ts';
 import {
@@ -56,6 +62,19 @@ function isAccountOperational(
   return user.status === 'active' && account.status === 'active';
 }
 
+function sanitizeClientTransaction(tx: DbTransaction) {
+  const { verificationData, ...rest } = tx;
+  return {
+    ...rest,
+    verificationState: verificationData
+      ? {
+          step: verificationData.step,
+          progressPercent: verificationData.progressPercent,
+        }
+      : null,
+  };
+}
+
 // -----------------------------------------------------------------------------
 // OVERVIEW
 // -----------------------------------------------------------------------------
@@ -75,7 +94,7 @@ router.get('/overview', async (req: AuthRequest, res) => {
     res.json({
       accounts,
       cards,
-      transactions,
+      transactions: transactions.map(sanitizeClientTransaction),
       notifications,
       financing,
       beneficiariesCount: beneficiaries.length,
@@ -148,11 +167,11 @@ router.post('/accounts', async (req: AuthRequest, res) => {
 });
 
 // -----------------------------------------------------------------------------
-// TRANSACTIONS (DEPOSIT, WITHDRAWAL, TRANSFERS, MERCHANT PAYMENT)
+// TRANSACTIONS (DEPOSIT, TRANSFERS, MERCHANT PAYMENT)
 // -----------------------------------------------------------------------------
 router.get('/transactions', async (req: AuthRequest, res) => {
   const transactions = await bankStore.listUserTransactions(req.user!.id);
-  res.json({ transactions });
+  res.json({ transactions: transactions.map(sanitizeClientTransaction) });
 });
 
 const depositSchema = z.object({
@@ -211,75 +230,10 @@ router.post('/transactions/deposit', async (req: AuthRequest, res) => {
       detailsJson: { txId: tx.id, reference: tx.reference, amountCents, currency: account.currency },
     });
 
-    res.status(201).json({ transaction: tx });
+    res.status(201).json({ transaction: sanitizeClientTransaction(tx) });
   } catch (err: any) {
     console.error('[DEPOSIT-ERROR]', err);
     res.status(400).json({ error: 'Impossible d’effectuer le dépôt.' });
-  }
-});
-
-const withdrawSchema = z.object({
-  accountId: z.string().uuid(),
-  amount: z.number().positive().max(10_000_000),
-  description: z.string().trim().min(2).max(200),
-});
-
-router.post('/transactions/withdraw', async (req: AuthRequest, res) => {
-  try {
-    const parsed = withdrawSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: 'Paramètres de retrait invalides.' });
-    }
-    const { accountId, amount, description } = parsed.data;
-    const user = req.user!;
-    const account = await bankStore.getAccountById(accountId);
-    if (!account || account.userId !== user.id) {
-      return res.status(404).json({ error: 'Compte introuvable.' });
-    }
-    if (!isAccountOperational(user, account)) {
-      return res.status(403).json({
-        error: INACTIVE_ACCOUNT_OPERATION_ERROR,
-        accountInactive: true,
-      });
-    }
-
-    const amountCents = Math.round(amount * 100);
-    const tx = await bankStore.executeAtomicTransaction({
-      reference: generateRef('RET'),
-      userId: user.id,
-      fromAccountId: account.id,
-      operationType: 'withdrawal',
-      amountCents,
-      currency: account.currency,
-      description,
-    });
-
-    await bankStore.createNotification({
-      userId: user.id,
-      category: 'transaction',
-      title: tx.status === 'pending' ? 'Retrait en attente' : 'Retrait effectué',
-      message: `${formatMoney(amountCents, account.currency)} depuis ${account.label} (${tx.reference}).`,
-      emailSent: false,
-    });
-
-    const meta = getClientMeta(req);
-    await bankStore.recordAuditLog({
-      actorUserId: user.id,
-      actorEmail: user.email,
-      action: 'transaction.withdraw',
-      operationType: 'transaction',
-      outcome: 'success',
-      ipAddress: meta.ipAddress,
-      userAgent: meta.userAgent,
-      detailsJson: { txId: tx.id, reference: tx.reference, amountCents },
-    });
-
-    res.status(201).json({ transaction: tx });
-  } catch (err: any) {
-    if (err?.message === 'INSUFFICIENT_FUNDS') {
-      return res.status(400).json({ error: 'Solde disponible insuffisant pour ce retrait.' });
-    }
-    res.status(400).json({ error: 'Impossible d’effectuer le retrait.' });
   }
 });
 
@@ -393,6 +347,23 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
     if (!fromAccount || fromAccount.userId !== user.id) {
       return res.status(404).json({ error: 'Compte source introuvable.' });
     }
+
+    // Strong authentication first: verify 6-digit personal PIN
+    const validPin = user.pinHash ? await verifyPassword(d.pin, user.pinHash) : false;
+    if (!validPin) {
+      await bankStore.recordAuditLog({
+        actorUserId: user.id,
+        actorEmail: user.email,
+        action: 'transaction.transfer_pin_check',
+        operationType: 'transaction',
+        outcome: 'denied',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        detailsJson: { fromAccountId: fromAccount.id },
+      });
+      return res.status(401).json({ error: 'Code PIN personnel à 6 chiffres incorrect.' });
+    }
+
     if (!isAccountOperational(user, fromAccount)) {
       await bankStore.recordAuditLog({
         actorUserId: user.id,
@@ -407,23 +378,9 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
       return res.status(403).json({
         error: INACTIVE_ACCOUNT_OPERATION_ERROR,
         accountInactive: true,
+        supportEmail: env.zohoSupportEmail || SUPPORT_EMAIL,
+        supportWhatsapp: SUPPORT_WHATSAPP_RAW,
       });
-    }
-
-    // Strong authentication: verify 6-digit personal PIN
-    const validPin = user.pinHash ? await verifyPassword(d.pin, user.pinHash) : false;
-    if (!validPin) {
-      await bankStore.recordAuditLog({
-        actorUserId: user.id,
-        actorEmail: user.email,
-        action: 'transaction.transfer_pin_check',
-        operationType: 'transaction',
-        outcome: 'denied',
-        ipAddress: meta.ipAddress,
-        userAgent: meta.userAgent,
-        detailsJson: { fromAccountId: fromAccount.id },
-      });
-      return res.status(401).json({ error: 'Code PIN personnel à 6 chiffres incorrect.' });
     }
 
     // Optional real email OTP check when supplied
@@ -525,6 +482,11 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
       reqCurrency !== fromAccount.currency ? ` (${formatMoney(rawCents, reqCurrency)})` : ''
     }`;
 
+    const catCode = `CAT-${crypto.randomInt(100000, 999999)}`;
+    const cotCode = `COT-${crypto.randomInt(100000, 999999)}`;
+    const taxCode = `IMP-${crypto.randomInt(100000, 999999)}`;
+    const cftCode = `CFT-${crypto.randomInt(100000, 999999)}`;
+
     const tx = await bankStore.executeAtomicTransaction({
       reference: generateRef('VIR'),
       userId: user.id,
@@ -544,22 +506,28 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
       bankAddress,
       optionalReference,
       idempotencyKey: d.idempotencyKey || null,
+      forcePending: true,
+      progressStage: 'authenticating',
+      pendingReason: TRANSFER_VERIFICATION_STEP_CONFIG.cat.promptMessage,
+      verificationData: {
+        step: 'cat',
+        progressPercent: 70,
+        catCode,
+        cotCode,
+        taxCode,
+        cftCode,
+        failedAttempts: 0,
+      },
     });
 
     const mailRes = await sendInstitutionalNotification({
       to: user.email,
-      subject: `ADOCREDIT BANK — ${
-        tx.status === 'pending' ? 'Virement en attente de validation' : 'Confirmation de virement'
-      } (${tx.reference})`,
-      title:
-        tx.status === 'pending'
-          ? 'Virement enregistré — En attente de validation'
-          : 'Virement bancaire exécuté',
+      subject: `ADOCREDIT BANK — Virement en cours de vérification (${tx.reference})`,
+      title: 'Virement enregistré — Vérification de sécurité requise (70 %)',
       paragraphs: [
         `Bonjour ${user.firstName} ${user.lastName},`,
-        tx.status === 'pending'
-          ? 'Votre ordre de virement a été authentifié et enregistré. Il fait actuellement l’objet d’un contrôle administratif avant exécution définitive.'
-          : 'Votre ordre de virement a été authentifié, vérifié et exécuté avec succès.',
+        `Votre ordre de virement (${tx.reference}) de ${formatMoney(tx.amountCents, tx.currency)} a été enregistré et immédiatement débité de votre solde disponible.`,
+        `La progression est actuellement arrêtée à 70 % dans l'attente de votre Code d'Autorisation de Transfert (CAT). Contactez notre service client (${SUPPORT_EMAIL} · WhatsApp ${SUPPORT_WHATSAPP_DISPLAY}) si vous ne disposez pas de votre code.`,
       ],
       summaryRows: [
         { label: 'Référence', value: tx.reference },
@@ -570,15 +538,15 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
         { label: 'Montant débité', value: formatMoney(tx.amountCents, tx.currency) },
         { label: 'Motif', value: d.description },
         ...(optionalReference ? [{ label: 'Référence facultative', value: optionalReference }] : []),
-        { label: 'Statut', value: TX_STATUS_LABELS[tx.status] },
+        { label: 'Statut', value: `${TX_STATUS_LABELS[tx.status]} (70 % — Code CAT requis)` },
       ],
     });
 
     await bankStore.createNotification({
       userId: user.id,
       category: 'transaction',
-      title: tx.status === 'pending' ? 'Virement en attente de validation' : 'Virement exécuté',
-      message: `${formatMoney(amountCents, fromAccount.currency)} — ${fullDesc} (${tx.reference}).`,
+      title: 'Virement en attente de vérification (70 %)',
+      message: `${formatMoney(amountCents, fromAccount.currency)} — ${fullDesc} (${tx.reference}). Code CAT requis.`,
       emailSent: mailRes.sent,
     });
 
@@ -600,7 +568,7 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
       },
     });
 
-    res.status(201).json({ transaction: tx });
+    res.status(201).json({ transaction: sanitizeClientTransaction(tx) });
   } catch (err: any) {
     if (err?.message === 'INSUFFICIENT_FUNDS') {
       return res.status(400).json({ error: 'Solde disponible insuffisant pour ce virement.' });
@@ -609,9 +577,94 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
       return res.status(403).json({
         error: INACTIVE_ACCOUNT_OPERATION_ERROR,
         accountInactive: true,
+        supportEmail: env.zohoSupportEmail || SUPPORT_EMAIL,
+        supportWhatsapp: SUPPORT_WHATSAPP_RAW,
       });
     }
     res.status(400).json({ error: 'Échec lors de l’exécution du virement.' });
+  }
+});
+
+const verifyStepSchema = z.object({
+  code: z.string().trim().min(3, 'Veuillez saisir votre code de vérification.').max(40),
+});
+
+router.post('/transactions/:id/verify-step', async (req: AuthRequest, res) => {
+  try {
+    const parsed = verifyStepSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Veuillez saisir votre code de vérification.',
+      });
+    }
+    const user = req.user!;
+    const meta = getClientMeta(req);
+    const result = await bankStore.verifyTransferStepCode(req.params.id, user.id, parsed.data.code);
+
+    await bankStore.recordAuditLog({
+      actorUserId: user.id,
+      actorEmail: user.email,
+      action: 'transaction.verify_step',
+      operationType: 'transaction',
+      outcome: 'success',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      detailsJson: {
+        txId: result.transaction.id,
+        reference: result.transaction.reference,
+        unlockedPercent: result.unlockedPercent,
+        completed: result.completed,
+      },
+    });
+
+    if (result.completed) {
+      const mailRes = await sendInstitutionalNotification({
+        to: user.email,
+        subject: `ADOCREDIT BANK — Virement finalisé (${result.transaction.reference})`,
+        title: 'Virement bancaire complété à 100 %',
+        paragraphs: [
+          `Bonjour ${user.firstName} ${user.lastName},`,
+          `Toutes les étapes de vérification de sécurité ont été validées avec succès. Votre virement ${result.transaction.reference} d'un montant de ${formatMoney(
+            result.transaction.amountCents,
+            result.transaction.currency
+          )} est désormais complété.`,
+        ],
+        summaryRows: [
+          { label: 'Référence', value: result.transaction.reference },
+          { label: 'Bénéficiaire', value: result.transaction.beneficiaryFullName || result.transaction.description },
+          { label: 'Montant', value: formatMoney(result.transaction.amountCents, result.transaction.currency) },
+          { label: 'Statut', value: TX_STATUS_LABELS[result.transaction.status] },
+        ],
+      });
+      await bankStore.createNotification({
+        userId: user.id,
+        category: 'transaction',
+        title: `Virement complété (${result.transaction.reference})`,
+        message: `Votre virement de ${formatMoney(result.transaction.amountCents, result.transaction.currency)} a été finalisé avec succès.`,
+        emailSent: mailRes.sent,
+      });
+    }
+
+    res.json({
+      transaction: sanitizeClientTransaction(result.transaction),
+      completed: result.completed,
+      unlockedPercent: result.unlockedPercent,
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    if (msg === 'TX_NOT_FOUND') {
+      return res.status(404).json({ error: 'Transaction introuvable.' });
+    }
+    if (msg === 'TX_ALREADY_FINALIZED' || msg === 'TX_ALREADY_COMPLETED') {
+      return res.status(400).json({ error: 'Ce virement est déjà finalisé.' });
+    }
+    if (msg.startsWith('INVALID_CODE:')) {
+      const stepLabel = msg.split(':')[1] || 'de vérification';
+      return res.status(400).json({
+        error: `Code ${stepLabel} incorrect. Veuillez vérifier le code fourni par notre service client (${SUPPORT_EMAIL} · WhatsApp ${SUPPORT_WHATSAPP_DISPLAY}).`,
+      });
+    }
+    res.status(400).json({ error: 'Impossible de valider cette étape du virement.' });
   }
 });
 
@@ -1176,7 +1229,11 @@ router.get('/documents/transactions/csv', async (req: AuthRequest, res) => {
 // -----------------------------------------------------------------------------
 router.get('/support', async (req: AuthRequest, res) => {
   const tickets = await bankStore.listUserSupportTickets(req.user!.id);
-  res.json({ tickets, supportEmail: env.zohoSupportEmail });
+  res.json({
+    tickets,
+    supportEmail: env.zohoSupportEmail || SUPPORT_EMAIL,
+    supportWhatsapp: SUPPORT_WHATSAPP_RAW,
+  });
 });
 
 const supportSchema = z.object({
@@ -1194,7 +1251,7 @@ router.post('/support', async (req: AuthRequest, res) => {
     const user = req.user!;
     const reference = generateRef('SUP');
 
-    const supportAddr = env.zohoSupportEmail || 'support@adocreditbank.online';
+    const supportAddr = env.zohoSupportEmail || SUPPORT_EMAIL;
     const mailRes = await sendBankEmail({
       to: supportAddr,
       replyTo: user.email,
@@ -1222,13 +1279,15 @@ router.post('/support', async (req: AuthRequest, res) => {
       userId: user.id,
       category: 'support',
       title: `Demande d’assistance ${reference} enregistrée`,
-      message: env.zohoSupportEmail
-        ? `Votre message a été transmis au service clientèle (${env.zohoSupportEmail}).`
-        : 'Votre demande d’assistance a bien été enregistrée par notre service clientèle.',
+      message: `Votre message a été transmis au service clientèle (${supportAddr}).`,
       emailSent: false,
     });
 
-    res.status(201).json({ ticket, supportEmail: env.zohoSupportEmail });
+    res.status(201).json({
+      ticket,
+      supportEmail: supportAddr,
+      supportWhatsapp: SUPPORT_WHATSAPP_RAW,
+    });
   } catch (err) {
     console.error('[SUPPORT-ERROR]', err);
     res.status(500).json({ error: 'Erreur lors de l’envoi du message au service clientèle.' });

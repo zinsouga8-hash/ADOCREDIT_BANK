@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, Mail, Moon, ShieldCheck, Sun, X } from 'lucide-react';
+import { Lock, Mail, MessageCircle, Moon, ShieldCheck, Sun, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../services/apiClient.ts';
+import {
+  SUPPORT_EMAIL,
+  SUPPORT_WHATSAPP_DISPLAY,
+  SUPPORT_WHATSAPP_URL,
+} from '../shared/banking.ts';
+import { LanguageSelector } from './LanguageSelector.tsx';
 
 export type PublicRouteView = 'home' | 'login' | 'register';
 
@@ -81,6 +87,7 @@ export function PublicTopBar({ currentView, onNavigate }: PublicTopBarProps) {
         </nav>
 
         <div className="flex items-center gap-2.5 shrink-0">
+          <LanguageSelector />
           <button
             type="button"
             onClick={toggleDarkMode}
@@ -118,7 +125,7 @@ export function PublicFooter({
 }: {
   onNavigate: (view: PublicRouteView, sectionId?: string) => void;
 }) {
-  const [supportEmail, setSupportEmail] = useState<string>('');
+  const [supportEmail, setSupportEmail] = useState<string>(SUPPORT_EMAIL);
   const [legalModal, setLegalModal] = useState<'terms' | 'privacy' | null>(null);
 
   useEffect(() => {
@@ -224,11 +231,29 @@ export function PublicFooter({
                 {supportEmail && (
                   <li className="flex items-center gap-1.5 font-medium text-[#0B1F3A] dark:text-white">
                     <Mail className="h-3.5 w-3.5 shrink-0" />
-                    <a href={`mailto:${supportEmail}`} className="hover:underline">
+                    <a
+                      href={`mailto:${supportEmail}`}
+                      data-no-translate="true"
+                      className="font-mono-tabular hover:underline"
+                    >
                       {supportEmail}
                     </a>
                   </li>
                 )}
+                <li className="flex items-center gap-1.5 font-medium text-[#0B1F3A] dark:text-white">
+                  <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                  <a
+                    href={SUPPORT_WHATSAPP_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hover:underline"
+                  >
+                    WhatsApp :{' '}
+                    <span data-no-translate="true" className="font-mono-tabular">
+                      {SUPPORT_WHATSAPP_DISPLAY}
+                    </span>
+                  </a>
+                </li>
               </ul>
             </div>
 

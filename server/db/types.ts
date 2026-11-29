@@ -10,6 +10,7 @@ import type {
   TransactionOperationType,
   TransactionStatus,
   TransferStage,
+  TransferVerificationStep,
   UserStatus,
 } from '../../src/shared/banking.ts';
 
@@ -150,11 +151,23 @@ export interface DbTransaction {
   idempotencyKey?: string | null;
   progressStage?: TransferStage | null;
   pendingReason?: string;
+  verificationData?: TransferVerificationData | null;
   reviewedBy: string | null;
   reviewNote: string;
   reversedByTxId: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TransferVerificationData {
+  step: TransferVerificationStep;
+  progressPercent: number;
+  catCode: string;
+  cotCode: string;
+  taxCode: string;
+  cftCode: string;
+  failedAttempts?: number;
+  completedAt?: string | null;
 }
 
 export interface DbFinancingRequest {

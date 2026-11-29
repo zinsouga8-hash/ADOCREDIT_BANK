@@ -5,6 +5,7 @@ import type { UserProfile } from '../types/api.ts';
 interface AuthContextValue {
   user: UserProfile | null;
   isAuthenticated: boolean;
+  isRestoring: boolean;
   darkMode: boolean;
   toggleDarkMode: () => void;
   setSession: (token: string, csrfToken: string, user: UserProfile) => void;
@@ -15,8 +16,9 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  // Strictly kept in React memory (never localStorage/sessionStorage)
+  // Auth token stays in HttpOnly cookie & CSRF token stays strictly in React memory
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [isRestoring, setIsRestoring] = useState(true);
   const [darkMode, setDarkMode] = useState(false);
 
   useEffect(() => {
@@ -27,6 +29,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       root.classList.remove('dark');
     }
   }, [darkMode]);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest<{ user: UserProfile; csrfToken?: string }>('/api/auth/me')
+      .then((res) => {
+        if (cancelled) return;
+        if (res.csrfToken) {
+          setApiCredentials({ csrfToken: res.csrfToken });
+        }
+        setUser(res.user);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setApiCredentials(null);
+        setUser(null);
+      })
+      .finally(() => {
+        if (!cancelled) setIsRestoring(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const toggleDarkMode = useCallback(() => {
     setDarkMode((prev) => !prev);
@@ -39,7 +65,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshUser = useCallback(async () => {
     try {
-      const res = await apiRequest<{ user: UserProfile }>('/api/auth/me');
+      const res = await apiRequest<{ user: UserProfile; csrfToken?: string }>('/api/auth/me');
+      if (res.csrfToken) {
+        setApiCredentials({ csrfToken: res.csrfToken });
+      }
       setUser(res.user);
     } catch {
       setApiCredentials(null);
@@ -55,6 +84,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setApiCredentials(null);
       setUser(null);
+      try {
+        sessionStorage.removeItem('adocredit_client_tab');
+        sessionStorage.removeItem('adocredit_admin_tab');
+      } catch {
+        // Ignore storage restrictions
+      }
     }
   }, []);
 
@@ -63,6 +98,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         isAuthenticated: Boolean(user),
+        isRestoring,
         darkMode,
         toggleDarkMode,
         setSession,

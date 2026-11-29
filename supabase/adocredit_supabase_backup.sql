@@ -178,6 +178,7 @@ CREATE TABLE IF NOT EXISTS transactions (
   idempotency_key VARCHAR(100) NULL,
   progress_stage VARCHAR(32) NULL,
   pending_reason TEXT NOT NULL DEFAULT '',
+  verification_data JSONB NOT NULL DEFAULT '{}'::jsonb,
   reviewed_by UUID NULL REFERENCES users(id) ON DELETE SET NULL,
   review_note TEXT NOT NULL DEFAULT '',
   reversed_by_tx_id UUID NULL REFERENCES transactions(id) ON DELETE SET NULL,
@@ -196,6 +197,7 @@ ALTER TABLE transactions ADD COLUMN IF NOT EXISTS optional_reference VARCHAR(120
 ALTER TABLE transactions ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(100) NULL;
 ALTER TABLE transactions ADD COLUMN IF NOT EXISTS progress_stage VARCHAR(32) NULL;
 ALTER TABLE transactions ADD COLUMN IF NOT EXISTS pending_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS verification_data JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 CREATE INDEX IF NOT EXISTS idx_transactions_user ON transactions(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_transactions_from ON transactions(from_account_id);

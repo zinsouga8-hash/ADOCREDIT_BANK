@@ -3,6 +3,7 @@ import { ArrowLeft, KeyRound, Lock, Moon, Shield, Sun } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../services/apiClient.ts';
 import type { UserProfile } from '../types/api.ts';
+import { LanguageSelector } from '../components/LanguageSelector.tsx';
 
 export function AdminAuthPage({ onReturnPublic }: { onReturnPublic: () => void }) {
   const { user, isAuthenticated, setSession, logout, darkMode, toggleDarkMode } = useAuth();
@@ -102,7 +103,8 @@ export function AdminAuthPage({ onReturnPublic }: { onReturnPublic: () => void }
           </span>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
+          <LanguageSelector compact />
           <button
             type="button"
             onClick={toggleDarkMode}

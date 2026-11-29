@@ -1,13 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDownLeft,
   ArrowLeft,
   ArrowLeftRight,
-  ArrowUpRight,
   CheckCircle2,
   Clock,
   FileText,
+  KeyRound,
   Lock,
   Mail,
   Plus,
@@ -19,9 +19,9 @@ import {
   COUNTRIES,
   CURRENCY_LIST,
   CurrencyCode,
-  INACTIVE_ACCOUNT_OPERATION_ERROR,
   TRANSFER_STAGES_ORDER,
   TRANSFER_STAGE_LABELS,
+  TRANSFER_VERIFICATION_STEP_CONFIG,
   TX_TYPE_LABELS,
   TransferStage,
   convertCents,
@@ -35,6 +35,7 @@ import { useAuth } from '../../context/AuthContext.tsx';
 import { apiRequest, downloadAuthenticatedFile } from '../../services/apiClient.ts';
 import type { BankAccount, BankTransaction, Beneficiary } from '../../types/api.ts';
 import { StatusText } from '../StatusText.tsx';
+import { SupportContactCard } from '../SupportContactCard.tsx';
 
 export function AccountsView({
   accounts,
@@ -47,7 +48,7 @@ export function AccountsView({
   transactions: BankTransaction[];
   defaultCurrency: CurrencyCode;
   onRefresh: () => Promise<void>;
-  onSelectOperation: (tab: 'transfers' | 'deposits' | 'withdrawals') => void;
+  onSelectOperation: (tab: 'transfers' | 'deposits') => void;
 }) {
   const [selectedAccountId, setSelectedAccountId] = useState<string>(accounts[0]?.id || '');
   const [showCreate, setShowCreate] = useState(false);
@@ -315,12 +316,14 @@ type TransferWizardStep = 'form' | 'summary' | 'auth' | 'tracking';
 
 export function TransfersView({
   accounts,
+  transactions = [],
   beneficiaries,
   initialBeneficiaryId,
   onRefresh,
   onNavigateSupport,
 }: {
   accounts: BankAccount[];
+  transactions?: BankTransaction[];
   beneficiaries: Beneficiary[];
   initialBeneficiaryId?: string;
   onRefresh: () => Promise<void>;
@@ -364,6 +367,11 @@ export function TransfersView({
   const [error, setError] = useState('');
   const [inactiveBlocked, setInactiveBlocked] = useState(false);
   const [completedTx, setCompletedTx] = useState<BankTransaction | null>(null);
+  const [animatedPercent, setAnimatedPercent] = useState(0);
+  const [verificationCodeInput, setVerificationCodeInput] = useState('');
+  const [verifyingCode, setVerifyingCode] = useState(false);
+  const animatedPercentRef = useRef(0);
+  animatedPercentRef.current = animatedPercent;
 
   const fromAcc = usableAccounts.find((a) => a.id === fromAccountId) || usableAccounts[0];
   const toAcc = usableAccounts.find((a) => a.id === toAccountId);
@@ -484,19 +492,6 @@ export function TransfersView({
   const handleProceedToTransfer = () => {
     setError('');
     setInactiveBlocked(false);
-
-    const isClientBlocked =
-      user?.status !== 'active' ||
-      !fromAcc ||
-      fromAcc.status !== 'active' ||
-      (mode === 'internal' && (!toAcc || toAcc.status !== 'active'));
-
-    if (isClientBlocked) {
-      setInactiveBlocked(true);
-      setError(INACTIVE_ACCOUNT_OPERATION_ERROR);
-      return;
-    }
-
     setPin('');
     setEmailOtp('');
     setOtpNotice('');
@@ -567,8 +562,10 @@ export function TransfersView({
         }
       );
       setCompletedTx(res.transaction);
-      await onRefresh();
+      setVerificationCodeInput('');
+      setAnimatedPercent(0);
       setStep('tracking');
+      void onRefresh();
     } catch (err: any) {
       if (err?.data?.accountInactive) {
         setInactiveBlocked(true);
@@ -579,9 +576,78 @@ export function TransfersView({
     }
   };
 
+  // Smooth progress animation toward backend verificationState.progressPercent
+  useEffect(() => {
+    if (step !== 'tracking' || !completedTx) return;
+    const target =
+      completedTx.status === 'completed'
+        ? 100
+        : completedTx.verificationState?.progressPercent ?? 100;
+
+    if (animatedPercentRef.current >= target) {
+      setAnimatedPercent(target);
+      return;
+    }
+
+    const start = animatedPercentRef.current;
+    const distance = target - start;
+    const stepSize = Math.max(1, Math.ceil(distance / 22));
+    const timer = window.setInterval(() => {
+      setAnimatedPercent((prev) => {
+        if (prev >= target) {
+          window.clearInterval(timer);
+          return target;
+        }
+        const next = Math.min(target, prev + stepSize);
+        if (next >= target) {
+          window.clearInterval(timer);
+        }
+        return next;
+      });
+    }, 45);
+
+    return () => window.clearInterval(timer);
+  }, [step, completedTx?.id, completedTx?.status, completedTx?.verificationState?.progressPercent]);
+
+  const handleResumePendingTransfer = (tx: BankTransaction) => {
+    setError('');
+    setInactiveBlocked(false);
+    setVerificationCodeInput('');
+    const currentTarget = tx.verificationState?.progressPercent ?? 70;
+    setAnimatedPercent(Math.max(0, currentTarget - 10));
+    setCompletedTx(tx);
+    setStep('tracking');
+  };
+
+  const handleVerifyTransferCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!completedTx || !verificationCodeInput.trim()) return;
+    setError('');
+    setVerifyingCode(true);
+    try {
+      const res = await apiRequest<{
+        transaction: BankTransaction;
+        completed: boolean;
+        unlockedPercent: number;
+      }>(`/api/client/transactions/${completedTx.id}/verify-step`, {
+        method: 'POST',
+        body: { code: verificationCodeInput.trim() },
+      });
+      setVerificationCodeInput('');
+      setCompletedTx(res.transaction);
+      await onRefresh();
+    } catch (err: any) {
+      setError(err.message || 'Code de vérification invalide.');
+    } finally {
+      setVerifyingCode(false);
+    }
+  };
+
   const resetWizard = () => {
     setStep('form');
     setCompletedTx(null);
+    setAnimatedPercent(0);
+    setVerificationCodeInput('');
     setPin('');
     setEmailOtp('');
     setShowEmailOtp(false);
@@ -590,6 +656,16 @@ export function TransfersView({
     setInactiveBlocked(false);
     setIdempotencyKey('');
   };
+
+  const pendingTransfers = transactions.filter(
+    (t) =>
+      (t.operationType === 'internal_transfer' ||
+        t.operationType === 'beneficiary_transfer' ||
+        t.operationType === 'international_transfer') &&
+      (t.status === 'pending' || t.status === 'processing') &&
+      t.verificationState &&
+      t.verificationState.step !== 'completed'
+  );
 
   const resolveStageIndex = (tx: BankTransaction): number => {
     if (tx.status === 'completed' || tx.progressStage === 'completed') return 5;
@@ -650,17 +726,77 @@ export function TransfersView({
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{error}</span>
           </div>
-          {inactiveBlocked && onNavigateSupport && (
-            <div>
-              <button
-                type="button"
-                onClick={onNavigateSupport}
-                className="rounded-lg bg-[#0B1F3A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
-              >
-                Contacter le service clientèle
-              </button>
+          {inactiveBlocked && (
+            <div className="space-y-2.5">
+              <SupportContactCard compact />
+              {onNavigateSupport && (
+                <button
+                  type="button"
+                  onClick={onNavigateSupport}
+                  className="rounded-lg bg-[#0B1F3A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+                >
+                  Ouvrir un ticket d’assistance
+                </button>
+              )}
             </div>
           )}
+        </div>
+      )}
+
+      {step !== 'tracking' && pendingTransfers.length > 0 && (
+        <div className="space-y-3 rounded-xl border border-[#0B1F3A]/25 bg-[#F4F6F9] p-5 dark:border-slate-700 dark:bg-[#0B1F3A]/70">
+          <div>
+            <h3 className="font-display text-sm font-bold text-[#0B1F3A] dark:text-white">
+              Virements enregistrés en attente de finalisation ({pendingTransfers.length})
+            </h3>
+            <p className="mt-0.5 text-xs text-[#64748B] dark:text-slate-300">
+              Cliquez sur « Poursuivre le transfert » pour saisir votre code de vérification et débloquer l’étape suivante.
+            </p>
+          </div>
+          <div className="space-y-2">
+            {pendingTransfers.map((tx) => {
+              const stepCfg =
+                tx.verificationState && tx.verificationState.step !== 'completed'
+                  ? TRANSFER_VERIFICATION_STEP_CONFIG[tx.verificationState.step]
+                  : null;
+              return (
+                <div
+                  key={tx.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-700 dark:bg-[#060F1D]"
+                >
+                  <div className="space-y-0.5 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span data-no-translate="true" className="font-mono-tabular font-bold text-[#0B1F3A] dark:text-white">
+                        {tx.reference}
+                      </span>
+                      <span className="font-semibold text-[#0B1F3A] dark:text-slate-200">
+                        · {tx.beneficiaryFullName || tx.description}
+                      </span>
+                    </div>
+                    <div className="text-[#64748B] dark:text-slate-300">
+                      Montant débité :{' '}
+                      <span className="font-mono-tabular font-semibold text-[#0B1F3A] dark:text-white">
+                        {formatMoney(tx.amountCents, tx.currency)}
+                      </span>{' '}
+                      · Progression :{' '}
+                      <span className="font-mono-tabular font-bold text-[#0B1F3A] dark:text-white">
+                        {tx.verificationState?.progressPercent ?? 70} %
+                      </span>
+                      {stepCfg ? ` (Code ${stepCfg.shortName} requis)` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleResumePendingTransfer(tx)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B1F3A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] whitespace-nowrap dark:bg-white dark:text-[#0B1F3A]"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    <span>Poursuivre le transfert</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -1045,7 +1181,7 @@ export function TransfersView({
               className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-3 text-sm font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
             >
               <ShieldCheck className="h-4 w-4" />
-              <span>Procéder au transfert</span>
+              <span>Continuer vers la validation PIN</span>
             </button>
           </div>
         </div>
@@ -1153,43 +1289,141 @@ export function TransfersView({
               className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-3 text-sm font-semibold text-white hover:bg-[#142D4E] disabled:opacity-60 dark:bg-white dark:text-[#0B1F3A]"
             >
               <ShieldCheck className="h-4 w-4" />
-              <span>{loading ? 'Authentification et exécution...' : 'Confirmer le transfert'}</span>
+              <span>{loading ? 'Initialisation du transfert...' : 'Procéder au virement'}</span>
             </button>
           </div>
         </form>
       )}
 
-      {/* STEP 4: VISUAL 6-STAGE PROGRESS TRACKER */}
+      {/* STEP 4: MULTI-STAGE VERIFICATION TRACKER (70% CAT -> 80% COT -> 90% IMPOT -> 98% CFT -> 100%) */}
       {step === 'tracking' && completedTx && (
         <div className="space-y-6 rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-700">
             <div>
-              <div className="font-mono-tabular text-xs font-semibold text-[#64748B]">
+              <div data-no-translate="true" className="font-mono-tabular text-xs font-semibold text-[#64748B]">
                 Référence : {completedTx.reference}
               </div>
               <h3 className="mt-1 font-display text-xl font-bold text-[#0B1F3A] dark:text-white">
-                Suivi de l’opération bancaire
+                Suivi et sécurisation du virement
               </h3>
             </div>
             <StatusText status={completedTx.status} />
           </div>
 
-          {/* 6-Stage Progress Stepper */}
           {(() => {
+            const targetPercent =
+              completedTx.status === 'completed'
+                ? 100
+                : completedTx.verificationState?.progressPercent ?? 100;
+            const currentVerificationStep = completedTx.verificationState?.step;
+            const isAwaitingVerificationCode =
+              (completedTx.status === 'pending' || completedTx.status === 'processing') &&
+              currentVerificationStep &&
+              currentVerificationStep !== 'completed' &&
+              animatedPercent >= targetPercent;
+            const stepConfig =
+              currentVerificationStep && currentVerificationStep !== 'completed'
+                ? TRANSFER_VERIFICATION_STEP_CONFIG[currentVerificationStep]
+                : null;
+            const isCompleted = completedTx.status === 'completed' && animatedPercent >= 100;
             const currentStageIdx = resolveStageIndex(completedTx);
             const isDoneAll = completedTx.status === 'completed';
             const isRejected = completedTx.status === 'rejected';
+
             return (
-              <div className="space-y-3">
-                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                  <div
-                    className="h-full rounded-full bg-[#0B1F3A] transition-all duration-300 dark:bg-white"
-                    style={{
-                      width: `${Math.round(((currentStageIdx + 1) / TRANSFER_STAGES_ORDER.length) * 100)}%`,
-                    }}
-                  />
+              <div className="space-y-5">
+                {/* Animated Percentage Progress Bar */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs font-semibold">
+                    <span className="text-[#0B1F3A] dark:text-white">
+                      {isCompleted
+                        ? 'Transfert exécuté avec succès'
+                        : animatedPercent < targetPercent
+                        ? 'Vérification sécurisée en cours...'
+                        : stepConfig
+                        ? stepConfig.promptTitle
+                        : 'Traitement du transfert'}
+                    </span>
+                    <span className="font-mono-tabular text-sm font-bold text-[#0B1F3A] dark:text-white">
+                      {animatedPercent} %
+                    </span>
+                  </div>
+                  <div className="h-3.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                    <div
+                      className="h-full rounded-full bg-[#0B1F3A] transition-all duration-150 dark:bg-white"
+                      style={{ width: `${animatedPercent}%` }}
+                    />
+                  </div>
+                  <div className="flex justify-between font-mono-tabular text-[10px] text-[#64748B] dark:text-slate-400">
+                    <span>0 %</span>
+                    <span>70 % CAT</span>
+                    <span>80 % COT</span>
+                    <span>90 % IMPÔT</span>
+                    <span>98 % CFT</span>
+                    <span>100 %</span>
+                  </div>
                 </div>
 
+                {/* Multi-stage Verification Code Prompt */}
+                {isAwaitingVerificationCode && stepConfig && (
+                  <form
+                    onSubmit={handleVerifyTransferCode}
+                    className="space-y-4 rounded-xl border border-[#0B1F3A]/30 bg-[#F4F6F9] p-5 dark:border-slate-600 dark:bg-[#142D4E]"
+                  >
+                    <div className="flex items-start gap-3">
+                      <KeyRound className="mt-0.5 h-5 w-5 shrink-0 text-[#0B1F3A] dark:text-white" />
+                      <div className="space-y-1">
+                        <div className="font-display text-base font-bold text-[#0B1F3A] dark:text-white">
+                          {stepConfig.promptTitle}
+                        </div>
+                        <p className="text-xs leading-relaxed text-[#334155] dark:text-slate-200">
+                          {stepConfig.promptMessage}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="mb-1.5 block text-xs font-semibold text-[#0B1F3A] dark:text-white">
+                        {stepConfig.codeLabel}
+                      </label>
+                      <div className="flex flex-col gap-2.5 sm:flex-row">
+                        <input
+                          type="text"
+                          required
+                          data-no-translate="true"
+                          value={verificationCodeInput}
+                          onChange={(e) => setVerificationCodeInput(e.target.value.toUpperCase())}
+                          placeholder={`Saisissez votre code ${stepConfig.shortName}...`}
+                          className="flex-1 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono-tabular text-sm font-bold tracking-wider text-[#0B1F3A] uppercase focus:border-[#0B1F3A] focus:outline-none dark:border-slate-700 dark:bg-[#060F1D] dark:text-white"
+                        />
+                        <button
+                          type="submit"
+                          disabled={verifyingCode || !verificationCodeInput.trim()}
+                          className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#142D4E] disabled:opacity-60 whitespace-nowrap dark:bg-white dark:text-[#0B1F3A]"
+                        >
+                          <ShieldCheck className="h-4 w-4" />
+                          <span>{verifyingCode ? 'Vérification...' : 'Continuer'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <SupportContactCard compact title="Besoin de votre code de déblocage ?" />
+                  </form>
+                )}
+
+                {isCompleted && (
+                  <div className="flex items-start gap-3 rounded-xl border border-[#0B1F3A]/30 bg-[#F4F6F9] p-4 text-sm text-[#0B1F3A] dark:border-slate-600 dark:bg-[#142D4E] dark:text-white">
+                    <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" />
+                    <div>
+                      <div className="font-display font-bold">Virement complété à 100 %</div>
+                      <p className="mt-0.5 text-xs text-[#64748B] dark:text-slate-200">
+                        Toutes les étapes de sécurité (CAT, COT, Impôt et CFT) ont été validées. Le transfert est désormais exécuté.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Institutional Stage Checkpoints */}
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                   {TRANSFER_STAGES_ORDER.map((stageKey: TransferStage, idx: number) => {
                     const reached = idx < currentStageIdx || (idx === currentStageIdx && isDoneAll);
@@ -1224,11 +1458,6 @@ export function TransfersView({
                           <div className="font-semibold">
                             {idx + 1}. {TRANSFER_STAGE_LABELS[stageKey]}
                           </div>
-                          {isCurrentPending && completedTx.pendingReason && (
-                            <div className="mt-1 text-[11px] text-[#64748B] dark:text-slate-300">
-                              {completedTx.pendingReason}
-                            </div>
-                          )}
                         </div>
                       </div>
                     );
@@ -1238,13 +1467,6 @@ export function TransfersView({
             );
           })()}
 
-          {(completedTx.pendingReason || completedTx.reviewNote) && completedTx.status !== 'completed' && (
-            <div className="rounded-lg border border-slate-200 bg-[#F4F6F9] p-3.5 text-xs text-[#0B1F3A] dark:border-slate-700 dark:bg-[#142D4E] dark:text-slate-100">
-              <span className="font-semibold">Motif / Information : </span>
-              {completedTx.pendingReason || completedTx.reviewNote}
-            </div>
-          )}
-
           <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-[#F4F6F9]/50 p-4 text-xs sm:grid-cols-2 dark:border-slate-700 dark:bg-[#0B1F3A]/40">
             <div>
               <div className="text-[#64748B]">Bénéficiaire</div>
@@ -1253,7 +1475,7 @@ export function TransfersView({
               </div>
             </div>
             <div>
-              <div className="text-[#64748B]">Montant débité</div>
+              <div className="text-[#64748B]">Montant débité immédiatement</div>
               <div className="mt-0.5 font-mono-tabular font-bold text-[#0B1F3A] dark:text-white">
                 {formatMoney(completedTx.amountCents, completedTx.currency)}
               </div>
@@ -1294,7 +1516,7 @@ export function TransfersView({
               className="inline-flex items-center gap-2 rounded-lg bg-[#0B1F3A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
             >
               <ArrowLeftRight className="h-4 w-4" />
-              <span>Préparer un autre virement</span>
+              <span>Retour aux virements</span>
             </button>
           </div>
         </div>
@@ -1303,13 +1525,11 @@ export function TransfersView({
   );
 }
 
-export function DepositWithdrawView({
-  mode,
+export function DepositView({
   accounts,
   onRefresh,
   onNavigateSupport,
 }: {
-  mode: 'deposit' | 'withdraw';
   accounts: BankAccount[];
   onRefresh: () => Promise<void>;
   onNavigateSupport?: () => void;
@@ -1317,9 +1537,7 @@ export function DepositWithdrawView({
   const usableAccounts = accounts.filter((a) => a.status !== 'closed' && a.status !== 'rejected');
   const [accountId, setAccountId] = useState(usableAccounts[0]?.id || '');
   const [amount, setAmount] = useState('5000');
-  const [description, setDescription] = useState(
-    mode === 'deposit' ? 'Dépôt de fonds' : 'Retrait de fonds'
-  );
+  const [description, setDescription] = useState('Dépôt de fonds');
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [inactiveBlocked, setInactiveBlocked] = useState(false);
@@ -1332,9 +1550,7 @@ export function DepositWithdrawView({
     setFeedback('');
     setInactiveBlocked(false);
     try {
-      const endpoint =
-        mode === 'deposit' ? '/api/client/transactions/deposit' : '/api/client/transactions/withdraw';
-      const res = await apiRequest<{ transaction: BankTransaction }>(endpoint, {
+      const res = await apiRequest<{ transaction: BankTransaction }>('/api/client/transactions/deposit', {
         method: 'POST',
         body: {
           accountId: selected?.id,
@@ -1343,9 +1559,7 @@ export function DepositWithdrawView({
         },
       });
       await onRefresh();
-      setFeedback(
-        `${mode === 'deposit' ? 'Dépôt' : 'Retrait'} enregistré avec succès (${res.transaction.reference}).`
-      );
+      setFeedback(`Dépôt enregistré avec succès (${res.transaction.reference}).`);
     } catch (err: any) {
       if (err?.data?.accountInactive) {
         setInactiveBlocked(true);
@@ -1360,26 +1574,29 @@ export function DepositWithdrawView({
     <div className="mx-auto max-w-2xl space-y-6">
       <div>
         <h2 className="font-display text-2xl font-bold text-[#0B1F3A] dark:text-white">
-          {mode === 'deposit' ? 'Dépôts de fonds' : 'Retraits de fonds'}
+          Dépôts de fonds
         </h2>
         <p className="text-sm text-[#64748B] dark:text-slate-400">
-          {mode === 'deposit'
-            ? 'Créditez l’un de vos comptes bancaires actifs.'
-            : 'Effectuez un retrait depuis l’un de vos comptes actifs.'}
+          Créditez l’un de vos comptes bancaires actifs.
         </p>
       </div>
 
       {feedback && (
         <div className="space-y-3 rounded-lg border border-slate-300 bg-[#F4F6F9] px-4 py-3 text-sm text-[#0B1F3A] dark:border-slate-700 dark:bg-[#142D4E] dark:text-white">
           <div>{feedback}</div>
-          {inactiveBlocked && onNavigateSupport && (
-            <button
-              type="button"
-              onClick={onNavigateSupport}
-              className="rounded-lg bg-[#0B1F3A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
-            >
-              Contacter le service clientèle
-            </button>
+          {inactiveBlocked && (
+            <div className="space-y-2">
+              <SupportContactCard compact />
+              {onNavigateSupport && (
+                <button
+                  type="button"
+                  onClick={onNavigateSupport}
+                  className="rounded-lg bg-[#0B1F3A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+                >
+                  Ouvrir un ticket d’assistance
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -1434,14 +1651,8 @@ export function DepositWithdrawView({
           disabled={loading || !selected}
           className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-3 text-sm font-semibold text-white hover:bg-[#142D4E] disabled:opacity-60 dark:bg-white dark:text-[#0B1F3A]"
         >
-          {mode === 'deposit' ? <ArrowDownLeft className="h-4 w-4" /> : <ArrowUpRight className="h-4 w-4" />}
-          <span>
-            {loading
-              ? 'Traitement...'
-              : mode === 'deposit'
-              ? 'Créditer le compte'
-              : 'Effectuer le retrait'}
-          </span>
+          <ArrowDownLeft className="h-4 w-4" />
+          <span>{loading ? 'Traitement...' : 'Créditer le compte'}</span>
         </button>
       </form>
     </div>

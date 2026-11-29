@@ -9,10 +9,16 @@ import {
   Landmark,
   Lock,
   Mail,
+  MessageCircle,
   ShieldCheck,
   Wallet,
 } from 'lucide-react';
 import { apiRequest } from '../services/apiClient.ts';
+import {
+  SUPPORT_EMAIL,
+  SUPPORT_WHATSAPP_DISPLAY,
+  SUPPORT_WHATSAPP_URL,
+} from '../shared/banking.ts';
 import { PublicFooter, PublicRouteView, PublicTopBar } from '../components/PublicChrome.tsx';
 
 export function LandingPage({
@@ -22,7 +28,7 @@ export function LandingPage({
 }) {
   const [heroImgError, setHeroImgError] = useState(false);
   const [secImgError, setSecImgError] = useState(false);
-  const [supportEmail, setSupportEmail] = useState('');
+  const [supportEmail, setSupportEmail] = useState(SUPPORT_EMAIL);
 
   useEffect(() => {
     apiRequest<{ supportEmail?: string }>('/api/public/config')
@@ -236,7 +242,7 @@ export function LandingPage({
                 },
                 {
                   title: 'Écritures comptables atomiques',
-                  desc: 'Chaque dépôt, retrait, virement ou paiement par carte génère une référence unique et actualise immédiatement vos soldes disponibles et comptables.',
+                  desc: 'Chaque dépôt, virement ou paiement par carte génère une référence unique et actualise immédiatement vos soldes disponibles et comptables.',
                 },
                 {
                   title: 'Documents PDF instantanés',
@@ -389,9 +395,23 @@ export function LandingPage({
                 className="inline-flex items-center gap-2 rounded-lg border border-[#0B1F3A] bg-white px-5 py-3 text-xs font-semibold text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-500 dark:bg-transparent dark:text-white"
               >
                 <Mail className="h-4 w-4" />
-                <span>{supportEmail}</span>
+                <span data-no-translate="true" className="font-mono-tabular">
+                  {supportEmail}
+                </span>
               </a>
             )}
+            <a
+              href={SUPPORT_WHATSAPP_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 rounded-lg border border-[#0B1F3A] bg-white px-5 py-3 text-xs font-semibold text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-500 dark:bg-transparent dark:text-white"
+            >
+              <MessageCircle className="h-4 w-4" />
+              <span>WhatsApp</span>
+              <span data-no-translate="true" className="font-mono-tabular">
+                {SUPPORT_WHATSAPP_DISPLAY}
+              </span>
+            </a>
           </div>
         </div>
       </section>

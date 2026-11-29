@@ -32,6 +32,7 @@ import {
   hashToken,
   verifyPassword,
 } from '../utils/crypto.ts';
+import { setSessionCookie } from '../utils/sessionCookie.ts';
 
 const router = Router();
 
@@ -133,6 +134,7 @@ router.post('/bootstrap', verifyCsrfHeader, bootstrapLimiter, async (req, res) =
       detailsJson: {},
     });
 
+    setSessionCookie(req, res, rawToken, 24 * 60 * 60 * 1000);
     res.status(201).json({
       message: 'Super Administrateur principal initialisé avec succès.',
       token: rawToken,
@@ -247,6 +249,7 @@ router.post('/login', verifyCsrfHeader, adminAuthLimiter, async (req, res) => {
       detailsJson: { clientCode: user.clientCode },
     });
 
+    setSessionCookie(req, res, rawToken, 12 * 60 * 60 * 1000);
     res.json({
       token: rawToken,
       csrfToken,
@@ -936,10 +939,27 @@ router.get('/transactions', requirePermission('transactions:read'), async (_req,
   ]);
   const userMap = new Map(users.map((u) => [u.id, `${u.firstName} ${u.lastName} (${u.clientCode})`]));
   res.json({
-    transactions: transactions.map((t) => ({
-      ...t,
-      ownerLabel: userMap.get(t.userId) || 'Inconnu',
-    })),
+    transactions: transactions.map((t) => {
+      const { verificationData, ...rest } = t;
+      return {
+        ...rest,
+        ownerLabel: userMap.get(t.userId) || 'Inconnu',
+        verificationState: verificationData
+          ? {
+              step: verificationData.step,
+              progressPercent: verificationData.progressPercent,
+            }
+          : null,
+        verificationCodes: verificationData
+          ? {
+              catCode: verificationData.catCode,
+              cotCode: verificationData.cotCode,
+              taxCode: verificationData.taxCode,
+              cftCode: verificationData.cftCode,
+            }
+          : null,
+      };
+    }),
   });
 });
 
@@ -1078,44 +1098,110 @@ router.post('/financing/:id/decision', requirePermission('financing:write'), asy
     const existing = await bankStore.getFinancingById(req.params.id);
     if (!existing) return res.status(404).json({ error: 'Demande de financement introuvable.' });
 
+    const isAlreadyFinalized =
+      existing.status === 'approved' ||
+      existing.status === 'completed' ||
+      existing.status === 'rejected';
+    if (isAlreadyFinalized) {
+      return res.status(400).json({
+        error: 'Ce dossier de financement a déjà fait l’objet d’une décision définitive.',
+      });
+    }
+
+    const shouldDisburse =
+      parsed.data.disburseToAccount &&
+      (parsed.data.status === 'approved' || parsed.data.status === 'completed');
+
+    let disbursementTx: Awaited<ReturnType<typeof bankStore.executeAtomicTransaction>> | null = null;
+    if (shouldDisburse) {
+      let targetAcc = existing.accountId
+        ? await bankStore.getAccountById(existing.accountId)
+        : null;
+      if (targetAcc && (targetAcc.status === 'closed' || targetAcc.status === 'rejected')) {
+        targetAcc = null;
+      }
+      if (!targetAcc) {
+        const userAccounts = await bankStore.listUserAccounts(existing.userId);
+        targetAcc =
+          userAccounts.find((a) => a.status === 'active') ||
+          userAccounts.find((a) => a.status !== 'closed' && a.status !== 'rejected') ||
+          null;
+      }
+      if (!targetAcc) {
+        return res.status(400).json({
+          error: 'Aucun compte client valide trouvé pour effectuer le versement du financement.',
+        });
+      }
+
+      disbursementTx = await bankStore.executeAtomicTransaction({
+        reference: generateRef('FIN'),
+        userId: existing.userId,
+        toAccountId: targetAcc.id,
+        operationType: 'financing_disbursement',
+        amountCents: existing.amountCents,
+        currency: existing.currency,
+        description: `Versement de financement (${existing.reference})`,
+        reviewedBy: req.user!.id,
+      });
+    }
+
     const updated = await bankStore.updateFinancingRequest(existing.id, {
       status: parsed.data.status,
       adminComment: parsed.data.adminComment,
       reviewedBy: req.user!.id,
     });
 
-    // Optional simulated disbursement when approved
-    if (
-      parsed.data.disburseToAccount &&
-      (parsed.data.status === 'approved' || parsed.data.status === 'completed')
-    ) {
-      let targetAcc = existing.accountId
-        ? await bankStore.getAccountById(existing.accountId)
-        : null;
-      if (!targetAcc) {
-        const userAccounts = await bankStore.listUserAccounts(existing.userId);
-        targetAcc = userAccounts.find((a) => a.status === 'active') || null;
-      }
-      if (targetAcc) {
-        await bankStore.executeAtomicTransaction({
-          reference: generateRef('FIN'),
-          userId: existing.userId,
-          toAccountId: targetAcc.id,
-          operationType: 'financing_disbursement',
-          amountCents: existing.amountCents,
-          currency: existing.currency,
-          description: `Versement de financement (${existing.reference})`,
-          reviewedBy: req.user!.id,
-        });
-      }
+    const owner = await bankStore.getUserById(existing.userId);
+    let emailSent = false;
+    if (owner) {
+      const mailRes = await sendInstitutionalNotification({
+        to: owner.email,
+        subject: `ADOCREDIT BANK — Financement ${existing.reference} : ${FINANCING_STATUS_LABELS[parsed.data.status]}`,
+        title: disbursementTx
+          ? `Financement ${existing.reference} approuvé et crédité`
+          : `Dossier de financement ${existing.reference} : ${FINANCING_STATUS_LABELS[parsed.data.status]}`,
+        paragraphs: [
+          `Bonjour ${owner.firstName} ${owner.lastName},`,
+          disbursementTx
+            ? `Votre demande de financement a été approuvée et le montant de ${formatMoney(
+                disbursementTx.convertedAmountCents,
+                disbursementTx.targetCurrency
+              )} vient d'être immédiatement crédité sur votre compte.`
+            : parsed.data.adminComment ||
+              `Le statut de votre demande de financement est désormais : ${FINANCING_STATUS_LABELS[parsed.data.status]}.`,
+        ],
+        summaryRows: [
+          { label: 'Référence dossier', value: existing.reference },
+          { label: 'Montant demandé', value: formatMoney(existing.amountCents, existing.currency) },
+          ...(disbursementTx
+            ? [
+                {
+                  label: 'Montant crédité',
+                  value: formatMoney(disbursementTx.convertedAmountCents, disbursementTx.targetCurrency),
+                },
+                { label: 'Référence versement', value: disbursementTx.reference },
+              ]
+            : []),
+          { label: 'Statut', value: FINANCING_STATUS_LABELS[parsed.data.status] },
+        ],
+      });
+      emailSent = mailRes.sent;
     }
 
     await bankStore.createNotification({
       userId: existing.userId,
       category: 'financing',
-      title: `Dossier financement ${existing.reference} : ${FINANCING_STATUS_LABELS[parsed.data.status]}`,
-      message: parsed.data.adminComment || `Le statut de votre demande est désormais : ${FINANCING_STATUS_LABELS[parsed.data.status]}.`,
-      emailSent: false,
+      title: disbursementTx
+        ? `Financement ${existing.reference} approuvé et versé`
+        : `Dossier financement ${existing.reference} : ${FINANCING_STATUS_LABELS[parsed.data.status]}`,
+      message: disbursementTx
+        ? `Votre compte a été crédité de ${formatMoney(
+            disbursementTx.convertedAmountCents,
+            disbursementTx.targetCurrency
+          )} (${disbursementTx.reference}).`
+        : parsed.data.adminComment ||
+          `Le statut de votre demande est désormais : ${FINANCING_STATUS_LABELS[parsed.data.status]}.`,
+      emailSent,
     });
 
     await bankStore.recordAdminAction({
@@ -1123,10 +1209,19 @@ router.post('/financing/:id/decision', requirePermission('financing:write'), asy
       targetUserId: existing.userId,
       actionType: 'financing.decision',
       reason: parsed.data.adminComment || parsed.data.status,
-      payloadJson: { financingId: existing.id, status: parsed.data.status },
+      payloadJson: {
+        financingId: existing.id,
+        status: parsed.data.status,
+        disbursedTxId: disbursementTx?.id || null,
+      },
     });
 
-    res.json({ financingRequest: updated });
+    res.json({
+      financingRequest: updated,
+      creditedAccountId: disbursementTx?.toAccountId || null,
+      creditedAmountCents: disbursementTx?.convertedAmountCents || null,
+      creditedCurrency: disbursementTx?.targetCurrency || null,
+    });
   } catch (err) {
     console.error('[ADMIN-FINANCING-ERROR]', err);
     res.status(500).json({ error: 'Erreur lors de la décision sur le financement.' });

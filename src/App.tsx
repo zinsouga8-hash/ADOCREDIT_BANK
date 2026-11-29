@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
+import { LanguageProvider } from './context/LanguageContext.tsx';
 import { AdminAuthPage } from './pages/AdminAuthPage.tsx';
 import { AdminPortal } from './pages/AdminPortal.tsx';
 import { AuthPortal } from './pages/AuthPortal.tsx';
@@ -8,7 +9,7 @@ import { LandingPage } from './pages/LandingPage.tsx';
 import type { PublicRouteView } from './components/PublicChrome.tsx';
 
 function AppRouter() {
-  const { isAuthenticated, user } = useAuth();
+  const { isAuthenticated, isRestoring, user } = useAuth();
   const [pathname, setPathname] = useState<string>(() => window.location.pathname || '/');
 
   useEffect(() => {
@@ -63,6 +64,28 @@ function AppRouter() {
     []
   );
 
+  if (isRestoring) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-white text-[#0B1F3A] dark:bg-[#060F1D] dark:text-white">
+        <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-[#0B1F3A] text-white dark:bg-white dark:text-[#0B1F3A]">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path
+              d="M3 20H21M5 17V10M9.5 17V10M14.5 17V10M19 17V10M12 4L3 8.5H21L12 4Z"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </div>
+        <div className="mt-4 font-display text-base font-bold tracking-tight">ADOCREDIT BANK</div>
+        <div className="mt-1 text-xs text-[#64748B] dark:text-slate-400">
+          Restauration sécurisée de votre session...
+        </div>
+      </div>
+    );
+  }
+
   // Hidden dedicated administration route (/admin)
   if (pathname.startsWith('/admin')) {
     if (isAuthenticated && user?.isAdminStaff) {
@@ -89,8 +112,10 @@ function AppRouter() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <AppRouter />
-    </AuthProvider>
+    <LanguageProvider>
+      <AuthProvider>
+        <AppRouter />
+      </AuthProvider>
+    </LanguageProvider>
   );
 }

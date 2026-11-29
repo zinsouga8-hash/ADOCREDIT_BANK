@@ -3,7 +3,6 @@ import {
   AlertCircle,
   ArrowDownLeft,
   ArrowLeftRight,
-  ArrowUpRight,
   Bell,
   CreditCard,
   FileText,
@@ -39,8 +38,10 @@ import type {
   FinancingRequest,
 } from '../types/api.ts';
 import { BalanceChart, ChartPoint } from '../components/BalanceChart.tsx';
+import { LanguageSelector } from '../components/LanguageSelector.tsx';
 import { StatusText } from '../components/StatusText.tsx';
-import { AccountsView, DepositWithdrawView, TransfersView } from '../components/client/ClientAccountsAndOps.tsx';
+import { SupportContactCard } from '../components/SupportContactCard.tsx';
+import { AccountsView, DepositView, TransfersView } from '../components/client/ClientAccountsAndOps.tsx';
 import { BeneficiariesView, CardsView } from '../components/client/ClientCardsAndBeneficiaries.tsx';
 import {
   DocumentsView,
@@ -56,7 +57,6 @@ export type ClientTab =
   | 'accounts'
   | 'transfers'
   | 'deposits'
-  | 'withdrawals'
   | 'cards'
   | 'beneficiaries'
   | 'history'
@@ -71,7 +71,6 @@ const NAV_ITEMS: Array<{ id: ClientTab; label: string; icon: React.ComponentType
   { id: 'accounts', label: 'Mes comptes', icon: Wallet },
   { id: 'transfers', label: 'Virements', icon: ArrowLeftRight },
   { id: 'deposits', label: 'Dépôts', icon: ArrowDownLeft },
-  { id: 'withdrawals', label: 'Retraits', icon: ArrowUpRight },
   { id: 'cards', label: 'Cartes bancaires', icon: CreditCard },
   { id: 'beneficiaries', label: 'Bénéficiaires', icon: Users },
   { id: 'history', label: 'Historique', icon: History },
@@ -82,9 +81,21 @@ const NAV_ITEMS: Array<{ id: ClientTab; label: string; icon: React.ComponentType
   { id: 'support', label: 'Assistance', icon: HelpCircle },
 ];
 
+const VALID_CLIENT_TABS = new Set<ClientTab>(NAV_ITEMS.map((item) => item.id));
+
+function readInitialClientTab(): ClientTab {
+  try {
+    const saved = sessionStorage.getItem('adocredit_client_tab') as ClientTab | null;
+    if (saved && VALID_CLIENT_TABS.has(saved)) return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'dashboard';
+}
+
 export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void }) {
   const { user, logout, darkMode, toggleDarkMode } = useAuth();
-  const [tab, setTab] = useState<ClientTab>('dashboard');
+  const [tab, setTab] = useState<ClientTab>(readInitialClientTab);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [accounts, setAccounts] = useState<BankAccount[]>([]);
@@ -120,6 +131,11 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
 
   useEffect(() => {
     loadData();
+    const onFocus = () => {
+      void loadData();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, [loadData]);
 
   const primaryCurrency: CurrencyCode = user?.preferredCurrency || accounts[0]?.currency || 'MUR';
@@ -172,6 +188,11 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
   const handleTabChange = (next: ClientTab) => {
     setTab(next);
     setMobileMenuOpen(false);
+    try {
+      sessionStorage.setItem('adocredit_client_tab', next);
+    } catch {
+      // ignore
+    }
   };
 
   return (
@@ -308,6 +329,7 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <LanguageSelector compact />
             <button
               type="button"
               onClick={toggleDarkMode}
@@ -335,29 +357,32 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
           ) : (
             <>
               {isClientInactive && (
-                <div className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#0B1F3A]/25 bg-[#F4F6F9] px-5 py-4 dark:border-slate-700 dark:bg-[#0B1F3A]">
-                  <div className="flex items-start gap-3">
-                    <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-[#0B1F3A] dark:text-white" />
-                    <div className="space-y-0.5 text-sm">
-                      <div className="font-display font-bold text-[#0B1F3A] dark:text-white">
-                        {user?.status === 'pending_approval'
-                          ? 'Dossier en attente d’approbation administrative'
-                          : 'Compte approuvé — Actuellement inactif'}
+                <div className="mb-6 space-y-3 rounded-xl border border-[#0B1F3A]/25 bg-[#F4F6F9] px-5 py-4 dark:border-slate-700 dark:bg-[#0B1F3A]">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex items-start gap-3">
+                      <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-[#0B1F3A] dark:text-white" />
+                      <div className="space-y-0.5 text-sm">
+                        <div className="font-display font-bold text-[#0B1F3A] dark:text-white">
+                          {user?.status === 'pending_approval'
+                            ? 'Dossier en attente d’approbation administrative'
+                            : 'Compte approuvé — Actuellement inactif'}
+                        </div>
+                        <p className="text-xs leading-relaxed text-[#64748B] dark:text-slate-300">
+                          {user?.status === 'pending_approval'
+                            ? 'Votre demande d’ouverture de compte est en cours d’examen par notre administration. Vos opérations financières seront disponibles après approbation puis activation.'
+                            : 'Votre demande d’ouverture de compte a bien été approuvée par ADOCREDIT BANK. Votre compte demeure toutefois inactif jusqu’à son activation finale par l’administration. Les virements et dépôts seront débloqués dès son activation.'}
+                        </p>
                       </div>
-                      <p className="text-xs leading-relaxed text-[#64748B] dark:text-slate-300">
-                        {user?.status === 'pending_approval'
-                          ? 'Votre demande d’ouverture de compte est en cours d’examen par notre administration. Vos opérations financières seront disponibles après approbation puis activation.'
-                          : 'Votre demande d’ouverture de compte a bien été approuvée par ADOCREDIT BANK. Votre compte demeure toutefois inactif jusqu’à son activation finale par l’administration. Les virements, dépôts et retraits seront débloqués dès son activation.'}
-                      </p>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => handleTabChange('support')}
+                      className="rounded-lg bg-[#0B1F3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] whitespace-nowrap dark:bg-white dark:text-[#0B1F3A]"
+                    >
+                      Ouvrir un ticket support
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleTabChange('support')}
-                    className="rounded-lg bg-[#0B1F3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] whitespace-nowrap dark:bg-white dark:text-[#0B1F3A]"
-                  >
-                    Contacter le service clientèle
-                  </button>
+                  <SupportContactCard compact />
                 </div>
               )}
               {tab === 'dashboard' && (
@@ -543,6 +568,7 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
               {tab === 'transfers' && (
                 <TransfersView
                   accounts={accounts}
+                  transactions={transactions}
                   beneficiaries={beneficiaries}
                   initialBeneficiaryId={preselectedBeneficiary}
                   onRefresh={loadData}
@@ -550,16 +576,7 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
                 />
               )}
               {tab === 'deposits' && (
-                <DepositWithdrawView
-                  mode="deposit"
-                  accounts={accounts}
-                  onRefresh={loadData}
-                  onNavigateSupport={() => handleTabChange('support')}
-                />
-              )}
-              {tab === 'withdrawals' && (
-                <DepositWithdrawView
-                  mode="withdraw"
+                <DepositView
                   accounts={accounts}
                   onRefresh={loadData}
                   onNavigateSupport={() => handleTabChange('support')}

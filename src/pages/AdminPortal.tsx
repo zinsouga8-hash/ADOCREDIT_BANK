@@ -27,6 +27,7 @@ import type {
   UserProfile,
 } from '../types/api.ts';
 import { BalanceChart } from '../components/BalanceChart.tsx';
+import { LanguageSelector } from '../components/LanguageSelector.tsx';
 import { StatusText } from '../components/StatusText.tsx';
 import { AdminAccountsView, AdminClientsView } from '../components/admin/AdminClientsAndAccounts.tsx';
 import {
@@ -45,6 +46,27 @@ type AdminTab =
   | 'financing'
   | 'staff'
   | 'audit';
+
+const VALID_ADMIN_TABS = new Set<AdminTab>([
+  'dashboard',
+  'clients',
+  'accounts',
+  'cards',
+  'transactions',
+  'financing',
+  'staff',
+  'audit',
+]);
+
+function readInitialAdminTab(): AdminTab {
+  try {
+    const saved = sessionStorage.getItem('adocredit_admin_tab') as AdminTab | null;
+    if (saved && VALID_ADMIN_TABS.has(saved)) return saved;
+  } catch {
+    // ignore
+  }
+  return 'dashboard';
+}
 
 interface AdminDashboardStats {
   totalClients: number;
@@ -67,8 +89,18 @@ interface AdminDashboardStats {
 
 export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void }) {
   const { user, logout, darkMode, toggleDarkMode } = useAuth();
-  const [tab, setTab] = useState<AdminTab>('dashboard');
+  const [tab, setTab] = useState<AdminTab>(readInitialAdminTab);
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  const selectTab = (next: AdminTab) => {
+    setTab(next);
+    setMobileOpen(false);
+    try {
+      sessionStorage.setItem('adocredit_admin_tab', next);
+    } catch {
+      // ignore
+    }
+  };
 
   const [stats, setStats] = useState<AdminDashboardStats | null>(null);
   const [clients, setClients] = useState<UserProfile[]>([]);
@@ -121,6 +153,11 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
 
   useEffect(() => {
     loadAdminData();
+    const onFocus = () => {
+      void loadAdminData();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, [loadAdminData]);
 
   const navItems: Array<{
@@ -165,7 +202,7 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setTab(item.id)}
+                  onClick={() => selectTab(item.id)}
                   className={`flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-medium whitespace-nowrap ${
                     tab === item.id
                       ? 'bg-white font-semibold text-[#0B1F3A]'
@@ -224,10 +261,7 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => {
-                        setTab(item.id);
-                        setMobileOpen(false);
-                      }}
+                      onClick={() => selectTab(item.id)}
                       className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm ${
                         tab === item.id ? 'bg-white font-semibold text-[#0B1F3A]' : 'text-slate-200'
                       }`}
@@ -267,6 +301,7 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <LanguageSelector compact />
             <button
               type="button"
               onClick={toggleDarkMode}
@@ -308,7 +343,7 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
                   </div>
                   <button
                     type="button"
-                    onClick={() => setTab('clients')}
+                    onClick={() => selectTab('clients')}
                     className="rounded-lg bg-[#0B1F3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
                   >
                     Examiner les demandes

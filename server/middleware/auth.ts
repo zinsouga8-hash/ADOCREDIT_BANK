@@ -7,6 +7,7 @@ import {
 import { bankStore } from '../db/store.ts';
 import type { DbSession, DbUser } from '../db/types.ts';
 import { hashToken } from '../utils/crypto.ts';
+import { SESSION_COOKIE_NAME, parseCookies } from '../utils/sessionCookie.ts';
 
 export interface AuthRequest extends Request {
   user?: DbUser;
@@ -57,12 +58,15 @@ export function computePermissions(roles: RoleCode[]): Set<PermissionCode> {
 export async function requireAuth(req: AuthRequest, res: Response, next: NextFunction) {
   try {
     const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'Authentification requise.' });
-    }
-    const rawToken = authHeader.slice('Bearer '.length).trim();
+    const cookies = parseCookies(req);
+    const cookieToken = cookies[SESSION_COOKIE_NAME];
+    const headerToken =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? authHeader.slice('Bearer '.length).trim()
+        : '';
+    const rawToken = headerToken || cookieToken || '';
     if (!rawToken) {
-      return res.status(401).json({ error: 'Jeton de session invalide.' });
+      return res.status(401).json({ error: 'Authentification requise.' });
     }
     const tokenHash = hashToken(rawToken);
     const session = await bankStore.getSessionByTokenHash(tokenHash);

@@ -224,6 +224,57 @@ export const TRANSFER_STAGES_ORDER: TransferStage[] = [
   'completed',
 ];
 
+export type TransferVerificationStep = 'cat' | 'cot' | 'tax' | 'cft' | 'completed';
+
+export const TRANSFER_VERIFICATION_STEP_CONFIG: Record<
+  Exclude<TransferVerificationStep, 'completed'>,
+  {
+    codeLabel: string;
+    shortName: string;
+    percent: number;
+    nextPercent: number;
+    promptTitle: string;
+    promptMessage: string;
+  }
+> = {
+  cat: {
+    codeLabel: "Code d'Autorisation de Transfert (CAT)",
+    shortName: 'CAT',
+    percent: 70,
+    nextPercent: 80,
+    promptTitle: "Code d'Autorisation de Transfert (CAT) requis",
+    promptMessage:
+      "Votre transfert est bloqué à 70 % pour vérification sécurisée. Veuillez saisir votre Code d'Autorisation de Transfert (CAT). Si vous ne l'avez pas encore reçu, contactez directement notre service client pour l'obtenir.",
+  },
+  cot: {
+    codeLabel: 'Code COT (Cost of Transfer)',
+    shortName: 'COT',
+    percent: 80,
+    nextPercent: 90,
+    promptTitle: 'Code COT requis pour poursuivre',
+    promptMessage:
+      "La vérification a progressé jusqu'à 80 %. Veuillez saisir votre code COT afin de débloquer l'étape suivante. Si vous ne disposez pas de ce code, contactez directement notre service client pour l'obtenir.",
+  },
+  tax: {
+    codeLabel: "Code d'Impôt sur le Transfert",
+    shortName: 'IMPÔT',
+    percent: 90,
+    nextPercent: 98,
+    promptTitle: "Code relatif à l'impôt sur le transfert requis",
+    promptMessage:
+      "Votre transfert a atteint 90 %. Veuillez saisir le code relatif à l'impôt sur le transfert en cours. Si vous n'avez pas ce code, veuillez contacter notre service client directement pour l'obtenir.",
+  },
+  cft: {
+    codeLabel: 'Code de Finalisation de Transfert (CFT)',
+    shortName: 'CFT',
+    percent: 98,
+    nextPercent: 100,
+    promptTitle: 'Code de Finalisation de Transfert (CFT) requis',
+    promptMessage:
+      'Votre transfert est à 98 % et prêt à être finalisé. Veuillez saisir le dernier code de finalisation de transfert (CFT) fourni par notre service client pour exécuter définitivement le transfert.',
+  },
+};
+
 export const TRANSFER_STAGE_LABELS: Record<TransferStage, string> = {
   prepared: 'Opération préparée',
   authenticating: 'Authentification en cours',
@@ -270,11 +321,17 @@ export const FINANCING_STATUS_LABELS: Record<FinancingStatus, string> = {
   completed: 'Terminée',
 };
 
+export const SUPPORT_EMAIL = 'support@adocreditbank.online';
+export const SUPPORT_WHATSAPP_RAW = '+33748270782';
+export const SUPPORT_WHATSAPP_DISPLAY = '+33 7 48 27 07 82';
+export const SUPPORT_WHATSAPP_URL = 'https://wa.me/33748270782';
+export const SUPPORT_MAILTO_URL = `mailto:${SUPPORT_EMAIL}`;
+
 export const REGISTRATION_RECEIVED_MESSAGE =
   "Votre demande d'inscription a bien été reçue. Elle sera examinée par notre service administratif. Vous serez informé dès que votre compte aura été approuvé.";
 
 export const INACTIVE_ACCOUNT_OPERATION_ERROR =
-  "Votre compte est actuellement inactif. Veuillez contacter notre service clientèle pour demander son activation avant d'effectuer cette opération.";
+  "Votre compte est actuellement inactif. Veuillez contacter le service client pour activer votre compte et réessayer.";
 
 export function normalizeIban(raw: string): string {
   return raw.replace(/\s+/g, '').toUpperCase();

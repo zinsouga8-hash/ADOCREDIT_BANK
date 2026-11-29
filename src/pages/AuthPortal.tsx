@@ -25,6 +25,7 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../services/apiClient.ts';
 import type { UserProfile } from '../types/api.ts';
 import { PublicFooter, PublicRouteView, PublicTopBar } from '../components/PublicChrome.tsx';
+import { SupportContactCard } from '../components/SupportContactCard.tsx';
 
 type AuthMode = 'login' | 'register' | 'verify_otp' | 'forgot' | 'reset';
 type RegisterStep = 'email_step' | 'otp_step' | 'details_step';
@@ -431,6 +432,7 @@ export function AuthPortal({
                 Vérification e-mail OTP préalable, mot de passe, code PIN à 6 chiffres et sessions sécurisées.
               </span>
             </div>
+            <SupportContactCard compact />
           </div>
         </section>
 
