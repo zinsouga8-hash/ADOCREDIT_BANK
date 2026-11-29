@@ -9,6 +9,19 @@ export function setApiCredentials(creds: AuthCredentials | null) {
   activeCreds = creds;
 }
 
+const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL ||
+  import.meta.env.VITE_API_URL ||
+  ''
+)
+  .trim()
+  .replace(/\/+$/, '');
+
+function resolveApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  return API_BASE_URL ? `${API_BASE_URL}${path}` : path;
+}
+
 export async function apiRequest<T = any>(
   path: string,
   options: {
@@ -29,28 +42,48 @@ export async function apiRequest<T = any>(
     headers['X-CSRF-Token'] = activeCreds.csrfToken;
   }
 
-  const res = await fetch(path, {
+  const res = await fetch(resolveApiUrl(path), {
     method,
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
 
+  const contentType = res.headers.get('content-type') || '';
   const text = await res.text();
   let data: any = {};
+  let parsedJson = false;
   try {
     data = text ? JSON.parse(text) : {};
+    parsedJson = Boolean(text);
   } catch {
-    data = { error: text || 'Réponse serveur invalide' };
+    data = {};
   }
 
   if (!res.ok) {
-    const err = new Error(data.error || `Erreur serveur (${res.status})`) as Error & {
+    let message = data.error;
+    if (!message) {
+      if (res.status === 404 && !parsedJson) {
+        message =
+          'Service API introuvable (404). Déployez sur Render en tant que Web Service Node.js ou configurez le proxy /api/* (ou VITE_API_BASE_URL) vers votre serveur backend Render.';
+      } else if (text && !contentType.includes('text/html')) {
+        message = text;
+      } else {
+        message = `Erreur serveur (${res.status})`;
+      }
+    }
+    const err = new Error(message) as Error & {
       status?: number;
       data?: any;
     };
     err.status = res.status;
     err.data = data;
     throw err;
+  }
+
+  if (text && !parsedJson && contentType.includes('text/html')) {
+    throw new Error(
+      'Réponse HTML inattendue reçue au lieu de l’API JSON. Vérifiez que le backend Node.js est actif et que le routage /api/* ne renvoie pas index.html.'
+    );
   }
 
   return data as T;
@@ -65,7 +98,7 @@ export async function downloadAuthenticatedFile(path: string, fallbackFilename: 
     headers['X-CSRF-Token'] = activeCreds.csrfToken;
   }
 
-  const res = await fetch(path, { method: 'GET', headers });
+  const res = await fetch(resolveApiUrl(path), { method: 'GET', headers });
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
     throw new Error(errData.error || 'Téléchargement impossible.');

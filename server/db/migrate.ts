@@ -9,8 +9,11 @@ export async function runPostgresMigrations(pool: Pool): Promise<void> {
   await pool.query(sql);
 }
 
-// CLI execution (`npm run migrate`)
-if (import.meta.url === `file://${process.argv[1]}`) {
+// CLI execution (`npm run migrate`) — safe inside bundled dist/server.mjs
+const isMigrateCli = Boolean(
+  process.argv[1] && /[/\\]migrate\.(ts|js|mjs)$/.test(process.argv[1])
+);
+if (isMigrateCli && import.meta.url === `file://${process.argv[1]}`) {
   if (!env.databaseUrl) {
     console.error('DATABASE_URL est manquant. Veuillez configurer votre URL Supabase PostgreSQL.');
     process.exit(1);

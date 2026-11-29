@@ -30,19 +30,26 @@ Plateforme Full-Stack de simulation bancaire (siège fictif en France) conçue p
 
 ---
 
-## 3. Configuration SMTP (Render) & Zoho Mail
+## 3. Configuration des e-mails sur Render (Resend recommandé ou SMTP)
 
-### E-mails automatiques (OTP & notifications)
+### Option recommandée sans identifiant SMTP : Resend
+1. Créez une clé API sur [Resend](https://resend.com/) et vérifiez votre domaine `adocreditbank.online` (ou utilisez `onboarding@resend.dev` pendant vos premiers essais).
+2. Ajoutez dans **Render → Environment** :
+```env
+RESEND_API_KEY=re_votre_cle_api
+RESEND_FROM="ADOCREDIT BANK <noreply@adocreditbank.online>"
+```
+
+### Option alternative : SMTP standard
 Renseignez les variables SMTP dans Render :
 ```env
 SMTP_HOST=smtp.zoho.eu
 SMTP_PORT=465
 SMTP_SECURE=true
-SMTP_USER=noreply@votre-domaine.com
-SMTP_PASS=VOTRE_MOT_DE_PASSE_APPLICATION_ZOHO
-SMTP_FROM="ADOCREDIT BANK <noreply@votre-domaine.com>"
+SMTP_USER=noreply@adocreditbank.online
+SMTP_PASS=VOTRE_MOT_DE_PASSE_APPLICATION
+SMTP_FROM="ADOCREDIT BANK <noreply@adocreditbank.online>"
 ```
-*(Compatible avec Zoho Mail SMTP, Brevo, Postmark, Mailgun, etc.)*
 
 ### Assistance clientèle Zoho Mail
 1. Créez votre boîte professionnelle sur Zoho Mail et configurez les enregistrements DNS (`MX`, `SPF`, `DKIM`) sur votre domaine.

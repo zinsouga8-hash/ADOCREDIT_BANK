@@ -1194,7 +1194,7 @@ router.post('/support', async (req: AuthRequest, res) => {
     const user = req.user!;
     const reference = generateRef('SUP');
 
-    const supportAddr = env.zohoSupportEmail || 'support@adocreditbank.com';
+    const supportAddr = env.zohoSupportEmail || 'support@adocreditbank.online';
     const mailRes = await sendBankEmail({
       to: supportAddr,
       replyTo: user.email,

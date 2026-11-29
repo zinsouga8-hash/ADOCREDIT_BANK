@@ -1,3 +1,4 @@
+import dns from 'dns';
 import express from 'express';
 import fs from 'fs';
 import helmet from 'helmet';
@@ -8,6 +9,8 @@ import adminRoutes from './server/routes/adminRoutes.ts';
 import authRoutes from './server/routes/authRoutes.ts';
 import clientRoutes from './server/routes/clientRoutes.ts';
 import { ensureEnvSuperAdmin } from './server/services/adminInit.ts';
+
+dns.setDefaultResultOrder('ipv4first');
 
 async function startServer() {
   const app = express();
@@ -26,6 +29,30 @@ async function startServer() {
   );
 
   app.use(express.json({ limit: '1mb' }));
+
+  // Allow configured frontend origins (e.g. Netlify frontend -> Render backend)
+  app.use('/api', (req, res, next) => {
+    const origin = (req.headers.origin || '').trim().replace(/\/+$/, '');
+    if (origin) {
+      const isAllowed =
+        env.corsAllowedOrigins.includes(origin) ||
+        (!env.isProd && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin));
+      if (isAllowed) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Authorization, X-Requested-With, X-CSRF-Token'
+        );
+        res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+      }
+    }
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    next();
+  });
 
   // Public runtime metadata (no secrets)
   app.get('/api/public/config', (_req, res) => {

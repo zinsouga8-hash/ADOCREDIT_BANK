@@ -17,7 +17,21 @@ services:
       - key: SESSION_SECRET
         generateValue: true
       - key: APP_URL
+        value: https://adocreditbank.online
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://adocreditbank.online,https://www.adocreditbank.online
+      - key: ADMIN_INITIAL_EMAIL
+        value: support@adocreditbank.online
+      - key: ADMIN_INITIAL_PASSWORD
         sync: false
+      - key: ADMIN_INITIAL_PIN
+        sync: false
+      - key: EMAIL_FROM
+        value: "ADOCREDIT BANK <noreply@adocreditbank.online>"
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM
+        value: "ADOCREDIT BANK <noreply@adocreditbank.online>"
       - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT
@@ -29,6 +43,6 @@ services:
       - key: SMTP_PASS
         sync: false
       - key: SMTP_FROM
-        value: "ADOCREDIT BANK Simulation <noreply@adocreditbank.com>"
+        value: "ADOCREDIT BANK <noreply@adocreditbank.online>"
       - key: ZOHO_SUPPORT_EMAIL
-        value: support@adocreditbank.com
+        value: support@adocreditbank.online

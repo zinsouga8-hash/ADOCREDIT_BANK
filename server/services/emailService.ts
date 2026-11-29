@@ -2,22 +2,25 @@ import nodemailer, { Transporter } from 'nodemailer';
 import {
   DEFAULT_NOREPLY_EMAIL,
   DEFAULT_NOREPLY_FROM,
+  OFFICIAL_DOMAIN,
   env,
   isGmailOAuthConfigured,
+  isResendConfigured,
   isSmtpConfigured,
   isStandardSmtpConfigured,
 } from '../config/env.ts';
 
 let transporter: Transporter | null = null;
 
-export function getEmailProviderMode(): 'smtp' | 'gmail_oauth2' | 'unconfigured' {
+export function getEmailProviderMode(): 'resend' | 'smtp' | 'gmail_oauth2' | 'unconfigured' {
+  if (isResendConfigured) return 'resend';
   if (isStandardSmtpConfigured) return 'smtp';
   if (isGmailOAuthConfigured) return 'gmail_oauth2';
   return 'unconfigured';
 }
 
 function getTransporter(): Transporter | null {
-  if (!isSmtpConfigured) return null;
+  if (!isStandardSmtpConfigured && !isGmailOAuthConfigured) return null;
   if (!transporter) {
     if (isStandardSmtpConfigured) {
       transporter = nodemailer.createTransport({
@@ -47,7 +50,7 @@ function getTransporter(): Transporter | null {
 
 export interface EmailSendResult {
   sent: boolean;
-  mode: 'smtp' | 'gmail_oauth2' | 'unconfigured';
+  mode: 'resend' | 'smtp' | 'gmail_oauth2' | 'unconfigured';
   error?: string;
 }
 
@@ -59,13 +62,70 @@ export async function sendBankEmail(params: {
   replyTo?: string;
 }): Promise<EmailSendResult> {
   const mode = getEmailProviderMode();
+
+  if (mode === 'resend') {
+    try {
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${env.resend.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: env.resend.from || DEFAULT_NOREPLY_FROM,
+          to: [params.to],
+          subject: params.subject,
+          html: params.html,
+          text: params.text,
+          ...(params.replyTo ? { reply_to: params.replyTo } : {}),
+        }),
+      });
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => '');
+        console.error('[ADOCREDIT-RESEND-ERROR]', response.status, errBody);
+        let resendMsg = '';
+        try {
+          const parsed = JSON.parse(errBody);
+          resendMsg = String(parsed?.message || '');
+        } catch {
+          resendMsg = errBody;
+        }
+        const lower = resendMsg.toLowerCase();
+        let friendlyError =
+          'Échec de l’envoi via Resend. Vérifiez RESEND_API_KEY et votre domaine expéditeur dans Resend.';
+        if (response.status === 401 || lower.includes('api key is invalid')) {
+          friendlyError = 'Clé API Resend invalide ou révoquée. Vérifiez RESEND_API_KEY dans les variables serveur.';
+        } else if (lower.includes('domain is not verified')) {
+          friendlyError =
+            `Le domaine d’expédition (${OFFICIAL_DOMAIN}) n’est pas encore vérifié dans Resend. Ajoutez et vérifiez vos enregistrements DNS sur Resend, ou utilisez temporairement RESEND_FROM=onboarding@resend.dev.`;
+        } else if (lower.includes('only send testing emails to your own email address')) {
+          friendlyError =
+            `Mode test Resend actif (onboarding@resend.dev) : vérifiez le domaine ${OFFICIAL_DOMAIN} dans Resend pour envoyer des codes OTP à d’autres adresses e-mail.`;
+        }
+        return {
+          sent: false,
+          mode: 'resend',
+          error: friendlyError,
+        };
+      }
+      return { sent: true, mode: 'resend' };
+    } catch (err: any) {
+      console.error('[ADOCREDIT-RESEND-ERROR]', err?.message || err);
+      return {
+        sent: false,
+        mode: 'resend',
+        error: 'Échec réseau lors de la connexion à l’API Resend.',
+      };
+    }
+  }
+
   const tx = getTransporter();
   if (!tx) {
     return {
       sent: false,
       mode: 'unconfigured',
       error:
-        'Service e-mail non configuré sur le serveur. Configurez les variables SMTP ou Gmail OAuth2 dans Render.',
+        'Service e-mail non configuré sur le serveur. Ajoutez RESEND_API_KEY (recommandé) ou SMTP/Gmail OAuth2 dans Render.',
     };
   }
 
@@ -135,7 +195,7 @@ export function buildInstitutionalEmailHtml(
     <div style="max-width:600px;margin:0 auto;background:#FFFFFF;border:1px solid #CBD5E1;border-radius:10px;overflow:hidden;">
       <div style="background:#0B1F3A;padding:24px 28px;color:#FFFFFF;">
         <div style="font-size:19px;font-weight:700;letter-spacing:0.6px;">ADOCREDIT BANK</div>
-        <div style="font-size:12px;color:#CBD5E1;margin-top:4px;">Banque numérique · 24 Avenue de l’Opéra, 75001 Paris, France</div>
+        <div style="font-size:12px;color:#CBD5E1;margin-top:4px;">Banque numérique · ${escapeHtml(OFFICIAL_DOMAIN)} · 24 Avenue de l’Opéra, 75001 Paris, France</div>
       </div>
       <div style="padding:28px;background:#FFFFFF;">
         <h2 style="margin:0 0 16px;color:#0B1F3A;font-size:20px;font-weight:700;">${escapeHtml(title)}</h2>

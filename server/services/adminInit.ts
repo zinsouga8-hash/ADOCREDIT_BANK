@@ -4,7 +4,7 @@ import { hashPassword } from '../utils/crypto.ts';
 
 let initPromise: Promise<void> | null = null;
 
-export const SUPER_ADMIN_EMAIL = 'support@adocreditbank.com';
+export const SUPER_ADMIN_EMAIL = 'support@adocreditbank.online';
 
 /**
  * Ensures the single Super Administrator account is provisioned when configured
@@ -22,9 +22,12 @@ export async function ensureEnvSuperAdmin(): Promise<void> {
 
         const existingSuper = await bankStore.getSingleSuperAdmin();
         if (existingSuper) {
-          // Correct historical typo if an existing database holds the legacy address
-          if (existingSuper.email === 'support@adocreditban.com') {
-            await bankStore.updateUser(existingSuper.id, { email: SUPER_ADMIN_EMAIL });
+          // Migrate historical addresses to the official adocreditbank.online domain
+          if (
+            existingSuper.email === 'support@adocreditban.com' ||
+            existingSuper.email === 'support@adocreditbank.com'
+          ) {
+            await bankStore.updateUser(existingSuper.id, { email: targetEmail });
           }
           if (!existingSuper.pinHash && /^\d{6}$/.test(env.adminInitialPin)) {
             const pinHash = await hashPassword(env.adminInitialPin);

@@ -52,15 +52,22 @@ const requestPreOtpSchema = z.object({
 
 router.post('/register/request-email-otp', verifyCsrfHeader, otpLimiter, async (req, res) => {
   try {
+    const parsed = requestPreOtpSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Adresse e-mail invalide.' });
+    }
+    if (!isSmtpConfigured) {
+      return res.status(503).json({
+        error:
+          "Le service d'envoi d'e-mails n'est pas configuré sur le serveur. Veuillez configurer RESEND_API_KEY (recommandé) ou SMTP dans Render.",
+      });
+    }
+
     const settings = await bankStore.getSystemSettings();
     if (!settings.allowNewRegistrations) {
       return res.status(403).json({ error: 'Les nouvelles inscriptions sont temporairement suspendues.' });
     }
 
-    const parsed = requestPreOtpSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Adresse e-mail invalide.' });
-    }
     const email = parsed.data.email.toLowerCase();
     const meta = getClientMeta(req);
 
@@ -77,13 +84,6 @@ router.post('/register/request-email-otp', verifyCsrfHeader, otpLimiter, async (
           error: `Veuillez patienter ${Math.ceil(30 - elapsedSec)} secondes avant de demander un nouveau code.`,
         });
       }
-    }
-
-    if (!isSmtpConfigured) {
-      return res.status(503).json({
-        error:
-          "Le service d'envoi d'e-mails n'est pas configuré sur le serveur. Veuillez configurer SMTP ou Gmail OAuth2 dans Render.",
-      });
     }
 
     const otp = generateNumericOtp(6);
@@ -113,42 +113,58 @@ router.post('/register/request-email-otp', verifyCsrfHeader, otpLimiter, async (
     });
 
     if (!emailRes.sent) {
-      await bankStore.consumeOtp(otpRecord.id);
-      await bankStore.recordAuditLog({
+      await bankStore.consumeOtp(otpRecord.id).catch(() => {});
+      await bankStore
+        .recordAuditLog({
+          actorUserId: null,
+          actorEmail: email,
+          action: 'user.register_request_otp',
+          operationType: 'auth',
+          outcome: 'error',
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          detailsJson: { smtpMode: emailRes.mode },
+        })
+        .catch(() => {});
+      return res.status(502).json({
+        error:
+          emailRes.error ||
+          "L'envoi de l'e-mail de vérification a échoué. Vérifiez RESEND_API_KEY ou la configuration SMTP.",
+      });
+    }
+
+    await bankStore
+      .recordAuditLog({
         actorUserId: null,
         actorEmail: email,
         action: 'user.register_request_otp',
         operationType: 'auth',
-        outcome: 'error',
+        outcome: 'success',
         ipAddress: meta.ipAddress,
         userAgent: meta.userAgent,
         detailsJson: { smtpMode: emailRes.mode },
-      });
-      return res.status(502).json({
-        error:
-          emailRes.error ||
-          "L'envoi de l'e-mail de vérification a échoué. Vérifiez la configuration SMTP ou Gmail OAuth2.",
-      });
-    }
-
-    await bankStore.recordAuditLog({
-      actorUserId: null,
-      actorEmail: email,
-      action: 'user.register_request_otp',
-      operationType: 'auth',
-      outcome: 'success',
-      ipAddress: meta.ipAddress,
-      userAgent: meta.userAgent,
-      detailsJson: { smtpMode: emailRes.mode },
-    });
+      })
+      .catch(() => {});
 
     res.status(200).json({
       message: 'Un code de vérification à 6 chiffres vient d’être envoyé à votre adresse e-mail.',
       email,
       smtpMode: emailRes.mode,
     });
-  } catch (err) {
+  } catch (err: any) {
     console.error('[AUTH-PRE-OTP-ERROR]', err);
+    const code = String(err?.code || '');
+    const msg = String(err?.message || '').toLowerCase();
+    if (
+      ['ETIMEDOUT', 'ECONNREFUSED', 'ENOTFOUND', 'ENETUNREACH', 'EHOSTUNREACH', '28P01'].includes(code) ||
+      msg.includes('timeout') ||
+      msg.includes('connect')
+    ) {
+      return res.status(503).json({
+        error:
+          "Connexion à la base de données impossible. Vérifiez votre variable DATABASE_URL (utilisez l'URI Pooler Supabase).",
+      });
+    }
     res.status(500).json({ error: 'Impossible d’envoyer le code de vérification.' });
   }
 });
@@ -346,7 +362,7 @@ router.post('/register/complete', verifyCsrfHeader, authLimiter, async (req, res
 
     if (isSmtpConfigured) {
       await sendInstitutionalNotification({
-        to: env.zohoSupportEmail || 'support@adocreditbank.com',
+        to: env.zohoSupportEmail || 'support@adocreditbank.online',
         subject: `ADOCREDIT BANK — Nouvelle demande d'inscription (${user.clientCode})`,
         title: "Nouvelle demande d'ouverture de compte à examiner",
         paragraphs: [
@@ -468,7 +484,7 @@ router.post('/resend-otp', verifyCsrfHeader, otpLimiter, async (req, res) => {
     if (!isSmtpConfigured) {
       return res.status(503).json({
         error:
-          "Le service d'envoi d'e-mails n'est pas configuré sur le serveur. Veuillez configurer SMTP ou Gmail OAuth2 dans Render.",
+          "Le service d'envoi d'e-mails n'est pas configuré sur le serveur. Veuillez configurer RESEND_API_KEY (recommandé) ou SMTP dans Render.",
       });
     }
 
@@ -703,7 +719,7 @@ router.post('/forgot-password', verifyCsrfHeader, otpLimiter, async (req, res) =
     if (!isSmtpConfigured) {
       return res.status(503).json({
         error:
-          "Le service d'envoi d'e-mails n'est pas configuré sur le serveur. Veuillez configurer SMTP ou Gmail OAuth2 dans Render.",
+          "Le service d'envoi d'e-mails n'est pas configuré sur le serveur. Veuillez configurer RESEND_API_KEY (recommandé) ou SMTP dans Render.",
       });
     }
 

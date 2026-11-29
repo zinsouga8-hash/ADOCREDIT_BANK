@@ -269,7 +269,7 @@ export function PublicFooter({
 
           <div className="mt-10 flex flex-col items-start justify-between gap-3 border-t border-slate-200 pt-6 text-xs text-[#64748B] sm:flex-row sm:items-center dark:border-slate-700 dark:text-slate-300">
             <span>
-              © {currentYear} ADOCREDIT BANK. Banque numérique — Tous droits réservés.
+              © {currentYear} ADOCREDIT BANK (adocreditbank.online). Banque numérique — Tous droits réservés.
             </span>
             <span>Devises prises en charge : MUR – Roupie mauricienne, EUR, USD, GBP, CHF</span>
           </div>

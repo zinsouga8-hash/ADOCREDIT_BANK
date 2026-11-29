@@ -19,7 +19,7 @@ function renderHeader(doc: PDFKit.PDFDocument, docTitle: string, reference: stri
     .fillColor('#CBD5E1')
     .font('Helvetica')
     .fontSize(9.5)
-    .text('Banque numérique · 24 Avenue de l’Opéra, 75001 Paris, France', 44, 48);
+    .text('Banque numérique · adocreditbank.online · 24 Avenue de l’Opéra, 75001 Paris, France', 44, 48);
   doc
     .fillColor('#FFFFFF')
     .font('Helvetica-Bold')
