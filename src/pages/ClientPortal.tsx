@@ -342,10 +342,12 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
                       <div className="font-display font-bold text-[#0B1F3A] dark:text-white">
                         {user?.status === 'pending_approval'
                           ? 'Dossier en attente d’approbation administrative'
-                          : 'Compte client actuellement inactif'}
+                          : 'Compte approuvé — Actuellement inactif'}
                       </div>
                       <p className="text-xs leading-relaxed text-[#64748B] dark:text-slate-300">
-                        Vous pouvez consulter vos comptes, préparer un virement ou soumettre une demande de carte ou de financement. La confirmation finale des virements, dépôts et retraits sera débloquée dès l’activation de votre compte.
+                        {user?.status === 'pending_approval'
+                          ? 'Votre demande d’ouverture de compte est en cours d’examen par notre administration. Vos opérations financières seront disponibles après approbation puis activation.'
+                          : 'Votre demande d’ouverture de compte a bien été approuvée par ADOCREDIT BANK. Votre compte demeure toutefois inactif jusqu’à son activation finale par l’administration. Les virements, dépôts et retraits seront débloqués dès son activation.'}
                       </p>
                     </div>
                   </div>

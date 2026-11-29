@@ -118,3 +118,29 @@ export async function downloadAuthenticatedFile(path: string, fallbackFilename: 
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+export async function fetchAuthenticatedBlob(
+  path: string
+): Promise<{ blob: Blob; contentType: string; filename: string }> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  if (activeCreds) {
+    headers['Authorization'] = `Bearer ${activeCreds.token}`;
+    headers['X-CSRF-Token'] = activeCreds.csrfToken;
+  }
+
+  const res = await fetch(resolveApiUrl(path), { method: 'GET', headers });
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    throw new Error(errData.error || 'Chargement du document impossible.');
+  }
+
+  const blob = await res.blob();
+  const contentType = res.headers.get('content-type') || blob.type || 'application/octet-stream';
+  const disposition = res.headers.get('content-disposition') || '';
+  const match = disposition.match(/filename="([^"]+)"/);
+  const filename = match ? match[1] : 'document';
+
+  return { blob, contentType, filename };
+}

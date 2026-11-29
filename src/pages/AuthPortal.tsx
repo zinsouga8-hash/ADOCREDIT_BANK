@@ -1,6 +1,26 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, Building2, CheckCircle2, Lock, Mail, ShieldCheck } from 'lucide-react';
-import { COUNTRIES, CURRENCY_LIST, CurrencyCode, REGISTRATION_RECEIVED_MESSAGE } from '../shared/banking.ts';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Building2,
+  CheckCircle2,
+  FileText,
+  Lock,
+  Mail,
+  ShieldCheck,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  COUNTRIES,
+  CURRENCY_LIST,
+  CurrencyCode,
+  KYC_ALLOWED_MIME_TYPES,
+  KYC_ID_DOCUMENT_LABELS,
+  KYC_MAX_FILE_BYTES,
+  KycIdDocumentType,
+  REGISTRATION_RECEIVED_MESSAGE,
+} from '../shared/banking.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../services/apiClient.ts';
 import type { UserProfile } from '../types/api.ts';
@@ -54,6 +74,19 @@ export function AuthPortal({
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
   const [regPin, setRegPin] = useState('');
   const [regConfirmPin, setRegConfirmPin] = useState('');
+  const [idDocumentType, setIdDocumentType] = useState<KycIdDocumentType>('national_id');
+  const [idDocumentFile, setIdDocumentFile] = useState<{
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+    base64Data: string;
+  } | null>(null);
+  const [proofOfAddressFile, setProofOfAddressFile] = useState<{
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+    base64Data: string;
+  } | null>(null);
 
   // Legacy post-login OTP verification (for older pending accounts)
   const [legacyOtpEmail, setLegacyOtpEmail] = useState('');
@@ -160,10 +193,59 @@ export function AuthPortal({
     }
   };
 
+  const handleSelectKycFile = async (
+    file: File | undefined,
+    target: 'id' | 'address'
+  ) => {
+    setError('');
+    if (!file) return;
+    if (!(KYC_ALLOWED_MIME_TYPES as readonly string[]).includes(file.type)) {
+      setError('Format de document non accepté. Utilisez JPG, PNG, WEBP ou PDF.');
+      return;
+    }
+    if (file.size <= 0 || file.size > KYC_MAX_FILE_BYTES) {
+      setError('La taille du document ne doit pas dépasser 4 Mo.');
+      return;
+    }
+    const base64Data = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || '');
+        const commaIdx = result.indexOf(',');
+        resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+      };
+      reader.onerror = () => reject(new Error('Lecture du fichier impossible.'));
+      reader.readAsDataURL(file);
+    }).catch(() => '');
+
+    if (!base64Data) {
+      setError('Impossible de lire le fichier sélectionné.');
+      return;
+    }
+
+    const payload = {
+      fileName: file.name,
+      mimeType: file.type,
+      sizeBytes: file.size,
+      base64Data,
+    };
+    if (target === 'id') {
+      setIdDocumentFile(payload);
+    } else {
+      setProofOfAddressFile(payload);
+    }
+  };
+
   // Step 3: Complete client account opening
   const handleCompleteRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     clearFeedback();
+    if (!idDocumentFile) {
+      setError(
+        "Veuillez importer votre pièce d'identité (carte nationale d'identité, passeport ou permis de conduire)."
+      );
+      return;
+    }
     if (regPassword !== regConfirmPassword) {
       setError('Les mots de passe ne correspondent pas.');
       return;
@@ -197,6 +279,19 @@ export function AuthPortal({
           preferredCurrency,
           password: regPassword,
           pin: regPin,
+          idDocumentType,
+          idDocument: {
+            fileName: idDocumentFile.fileName,
+            mimeType: idDocumentFile.mimeType,
+            base64Data: idDocumentFile.base64Data,
+          },
+          proofOfAddress: proofOfAddressFile
+            ? {
+                fileName: proofOfAddressFile.fileName,
+                mimeType: proofOfAddressFile.mimeType,
+                base64Data: proofOfAddressFile.base64Data,
+              }
+            : null,
         },
       });
       setCompletedRegistration({
@@ -613,7 +708,7 @@ export function AuthPortal({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-white p-4 text-xs sm:grid-cols-2 dark:border-slate-700 dark:bg-[#060F1D]">
+                    <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-white p-4 text-xs sm:grid-cols-3 dark:border-slate-700 dark:bg-[#060F1D]">
                       <div>
                         <div className="text-[#64748B] dark:text-slate-400">Identifiant client</div>
                         <div className="mt-0.5 font-mono-tabular text-sm font-bold text-[#0B1F3A] dark:text-white">
@@ -621,9 +716,15 @@ export function AuthPortal({
                         </div>
                       </div>
                       <div>
+                        <div className="text-[#64748B] dark:text-slate-400">Solde à l’ouverture</div>
+                        <div className="mt-0.5 font-mono-tabular text-sm font-bold text-[#0B1F3A] dark:text-white">
+                          0,00 {completedRegistration.user.preferredCurrency}
+                        </div>
+                      </div>
+                      <div>
                         <div className="text-[#64748B] dark:text-slate-400">Statut du dossier</div>
                         <div className="mt-0.5 font-semibold text-[#0B1F3A] dark:text-white">
-                          En attente d’approbation administrative
+                          En attente d’approbation
                         </div>
                       </div>
                     </div>
@@ -816,6 +917,101 @@ export function AuthPortal({
                           }
                           className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-tabular text-sm tracking-[0.35em] focus:border-[#0B1F3A] focus:outline-none dark:border-slate-700 dark:bg-[#0B1F3A]"
                         />
+                      </div>
+                    </div>
+
+                    {/* Pièces justificatives KYC */}
+                    <div className="space-y-4 rounded-xl border border-slate-200 bg-[#F4F6F9] p-4 dark:border-slate-700 dark:bg-[#0B1F3A]/60">
+                      <div>
+                        <div className="text-xs font-bold uppercase tracking-wider text-[#0B1F3A] dark:text-white">
+                          Pièces justificatives (KYC)
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-slate-300">
+                          Formats acceptés : JPG, PNG, WEBP ou PDF (4 Mo maximum par document). Le solde initial du compte est fixé à 0,00.
+                        </p>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold">
+                          Type de pièce d’identité <span className="text-[#0B1F3A] dark:text-white">*</span>
+                        </label>
+                        <select
+                          value={idDocumentType}
+                          onChange={(e) => setIdDocumentType(e.target.value as KycIdDocumentType)}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#0B1F3A] focus:outline-none dark:border-slate-700 dark:bg-[#0B1F3A]"
+                        >
+                          {(Object.entries(KYC_ID_DOCUMENT_LABELS) as Array<[KycIdDocumentType, string]>).map(
+                            ([val, label]) => (
+                              <option key={val} value={val}>
+                                {label}
+                              </option>
+                            )
+                          )}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="mb-1.5 block text-xs font-semibold">
+                          Téléverser votre pièce d’identité ({KYC_ID_DOCUMENT_LABELS[idDocumentType]}){' '}
+                          <span className="text-[#0B1F3A] dark:text-white">* Obligatoire</span>
+                        </label>
+                        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-dashed border-slate-400 bg-white px-3.5 py-2.5 text-xs hover:border-[#0B1F3A] dark:border-slate-600 dark:bg-[#060F1D]">
+                          <span className="flex items-center gap-2 truncate text-[#0B1F3A] dark:text-slate-200">
+                            <Upload className="h-4 w-4 shrink-0" />
+                            <span className="truncate">
+                              {idDocumentFile
+                                ? `${idDocumentFile.fileName} (${Math.round(idDocumentFile.sizeBytes / 1024)} Ko)`
+                                : 'Choisir un fichier (carte nationale, passeport ou permis)...'}
+                            </span>
+                          </span>
+                          <input
+                            type="file"
+                            accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf"
+                            onChange={(e) => {
+                              void handleSelectKycFile(e.target.files?.[0], 'id');
+                              e.target.value = '';
+                            }}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+
+                      <div>
+                        <div className="mb-1.5 flex items-center justify-between">
+                          <label className="text-xs font-semibold">
+                            Justificatif de domicile (facture d’eau/électricité ou document) —{' '}
+                            <span className="font-normal text-[#64748B] dark:text-slate-300">Optionnel</span>
+                          </label>
+                          {proofOfAddressFile && (
+                            <button
+                              type="button"
+                              onClick={() => setProofOfAddressFile(null)}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#64748B] hover:text-[#0B1F3A] dark:text-slate-300"
+                            >
+                              <X className="h-3 w-3" />
+                              <span>Retirer</span>
+                            </button>
+                          )}
+                        </div>
+                        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-dashed border-slate-300 bg-white px-3.5 py-2.5 text-xs hover:border-[#0B1F3A] dark:border-slate-700 dark:bg-[#060F1D]">
+                          <span className="flex items-center gap-2 truncate text-[#64748B] dark:text-slate-300">
+                            <FileText className="h-4 w-4 shrink-0" />
+                            <span className="truncate">
+                              {proofOfAddressFile
+                                ? `${proofOfAddressFile.fileName} (${Math.round(proofOfAddressFile.sizeBytes / 1024)} Ko)`
+                                : 'Facultatif : joindre une facture ou justificatif de domicile...'}
+                            </span>
+                          </span>
+                          <input
+                            type="file"
+                            accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf"
+                            onChange={(e) => {
+                              void handleSelectKycFile(e.target.files?.[0], 'address');
+                              e.target.value = '';
+                            }}
+                            className="hidden"
+                          />
+                        </label>
                       </div>
                     </div>
 

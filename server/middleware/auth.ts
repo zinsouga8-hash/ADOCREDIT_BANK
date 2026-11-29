@@ -15,10 +15,28 @@ export interface AuthRequest extends Request {
 }
 
 export function sanitizeUser(user: DbUser) {
-  const { passwordHash: _ph, pinHash: _pinh, ...safe } = user;
+  const { passwordHash: _ph, pinHash: _pinh, kycData, ...safe } = user;
   const perms = computePermissions(user.roles);
+  const kycSummary = kycData
+    ? {
+        idDocumentType: kycData.idDocumentType || null,
+        hasIdDocument: Boolean(kycData.idDocument?.base64Data),
+        idDocumentName: kycData.idDocument?.fileName,
+        idDocumentMime: kycData.idDocument?.mimeType,
+        idDocumentSizeBytes: kycData.idDocument?.sizeBytes,
+        hasProofOfAddress: Boolean(kycData.proofOfAddress?.base64Data),
+        proofOfAddressName: kycData.proofOfAddress?.fileName,
+        proofOfAddressMime: kycData.proofOfAddress?.mimeType,
+        proofOfAddressSizeBytes: kycData.proofOfAddress?.sizeBytes,
+      }
+    : {
+        idDocumentType: null,
+        hasIdDocument: false,
+        hasProofOfAddress: false,
+      };
   return {
     ...safe,
+    kycSummary,
     hasPin: Boolean(_pinh),
     permissions: Array.from(perms),
     isAdminStaff: user.roles.some((r) => r !== 'client'),

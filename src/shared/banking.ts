@@ -151,6 +151,23 @@ export type UserStatus =
   | 'suspended'
   | 'disabled';
 
+export type KycIdDocumentType = 'national_id' | 'passport' | 'driver_license';
+
+export const KYC_ID_DOCUMENT_LABELS: Record<KycIdDocumentType, string> = {
+  national_id: "Carte nationale d'identité",
+  passport: 'Passeport',
+  driver_license: 'Permis de conduire',
+};
+
+export const KYC_ALLOWED_MIME_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+] as const;
+
+export const KYC_MAX_FILE_BYTES = 4 * 1024 * 1024; // 4 Mo par document
+
 export type AccountType = 'checking' | 'savings' | 'secondary' | 'multicurrency';
 export type AccountStatus =
   | 'pending_approval'

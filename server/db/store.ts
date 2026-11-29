@@ -20,6 +20,7 @@ import type {
   DbUser,
   OtpPurpose,
   SystemSettingsMap,
+  UserKycData,
 } from './types.ts';
 import {
   CURRENCIES,
@@ -274,6 +275,10 @@ class BankStore {
       status: row.status,
       failedLoginAttempts: Number(row.failed_login_attempts || 0),
       lockedUntil: row.locked_until ? new Date(row.locked_until).toISOString() : null,
+      kycData:
+        row.kyc_data && typeof row.kyc_data === 'object'
+          ? (row.kyc_data as UserKycData)
+          : undefined,
       roles,
       createdAt: new Date(row.created_at).toISOString(),
       updatedAt: new Date(row.updated_at).toISOString(),
@@ -294,6 +299,7 @@ class BankStore {
     preferredCurrency: CurrencyCode;
     emailVerified?: boolean;
     status?: DbUser['status'];
+    kycData?: UserKycData;
     roles?: RoleCode[];
     assignedBy?: string | null;
   }): Promise<DbUser> {
@@ -323,6 +329,7 @@ class BankStore {
           status: input.status ?? 'pending_verification',
           failedLoginAttempts: 0,
           lockedUntil: null,
+          kycData: input.kycData,
           roles,
           createdAt: now,
           updatedAt: now,
@@ -337,8 +344,8 @@ class BankStore {
       if (existing.rowCount! > 0) throw new Error('EMAIL_EXISTS');
 
       const res = await client.query(
-        `INSERT INTO users (client_code, first_name, last_name, email, phone, birth_date, country, address, password_hash, pin_hash, preferred_currency, email_verified, status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+        `INSERT INTO users (client_code, first_name, last_name, email, phone, birth_date, country, address, password_hash, pin_hash, preferred_currency, email_verified, status, kyc_data)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb)
          RETURNING *`,
         [
           input.clientCode,
@@ -354,6 +361,7 @@ class BankStore {
           input.preferredCurrency,
           input.emailVerified ?? false,
           input.status ?? 'pending_verification',
+          JSON.stringify(input.kycData || {}),
         ]
       );
       const userRow = res.rows[0];
@@ -904,14 +912,8 @@ class BankStore {
     decision: 'approve' | 'reject';
     adminId: string;
     reason: string;
-    initialBalanceCents?: number;
-    creditRef?: string;
   }): Promise<{ user: DbUser; accounts: DbAccount[] }> {
     const now = new Date().toISOString();
-    const initialCents =
-      input.decision === 'approve' && input.initialBalanceCents && input.initialBalanceCents > 0
-        ? Math.round(input.initialBalanceCents)
-        : 0;
 
     if (!isPostgresConfigured) {
       return this.withLocalLock((s) => {
@@ -919,43 +921,15 @@ class BankStore {
         if (!u) throw new Error('USER_NOT_FOUND');
 
         if (input.decision === 'approve') {
-          u.status = 'active';
+          // Approbation uniquement : le compte est approuvé mais demeure inactif jusqu'à activation explicite.
+          u.status = 'inactive';
           u.updatedAt = now;
           const userAccounts = s.accounts.filter((a) => a.userId === u.id);
           for (const a of userAccounts) {
-            if (a.status === 'pending_approval' || a.status === 'inactive') {
-              a.status = 'active';
+            if (a.status === 'pending_approval') {
+              a.status = 'inactive';
               a.updatedAt = now;
             }
-          }
-          const primaryAcc = userAccounts.find((a) => a.status === 'active') || userAccounts[0];
-          if (initialCents > 0 && primaryAcc) {
-            primaryAcc.availableBalanceCents += initialCents;
-            primaryAcc.ledgerBalanceCents += initialCents;
-            primaryAcc.updatedAt = now;
-            s.transactions.push({
-              id: crypto.randomUUID(),
-              reference: input.creditRef || `ADM-${Date.now()}`,
-              userId: u.id,
-              fromAccountId: null,
-              toAccountId: primaryAcc.id,
-              beneficiaryId: null,
-              cardId: null,
-              operationType: 'admin_adjustment',
-              amountCents: initialCents,
-              currency: primaryAcc.currency,
-              exchangeRate: 1,
-              convertedAmountCents: initialCents,
-              targetCurrency: primaryAcc.currency,
-              description: input.reason || 'Dotation initiale lors de l’activation du compte',
-              status: 'completed',
-              progressStage: 'completed',
-              reviewedBy: input.adminId,
-              reviewNote: input.reason,
-              reversedByTxId: null,
-              createdAt: now,
-              updatedAt: now,
-            });
           }
           return {
             user: { ...u, roles: [...u.roles] },
@@ -989,43 +963,12 @@ class BankStore {
       if (userRes.rowCount === 0) throw new Error('USER_NOT_FOUND');
 
       if (input.decision === 'approve') {
-        await client.query(`UPDATE users SET status = 'active', updated_at = NOW() WHERE id = $1`, [input.userId]);
+        await client.query(`UPDATE users SET status = 'inactive', updated_at = NOW() WHERE id = $1`, [input.userId]);
         await client.query(
-          `UPDATE accounts SET status = 'active', updated_at = NOW()
-           WHERE user_id = $1 AND status IN ('pending_approval', 'inactive')`,
+          `UPDATE accounts SET status = 'inactive', updated_at = NOW()
+           WHERE user_id = $1 AND status = 'pending_approval'`,
           [input.userId]
         );
-        if (initialCents > 0) {
-          const accRes = await client.query(
-            `SELECT id, currency FROM accounts WHERE user_id = $1 AND status = 'active' ORDER BY created_at ASC LIMIT 1`,
-            [input.userId]
-          );
-          if (accRes.rowCount! > 0) {
-            const primary = accRes.rows[0];
-            await client.query(
-              `UPDATE account_balances
-               SET available_balance_cents = available_balance_cents + $1,
-                   ledger_balance_cents = ledger_balance_cents + $1,
-                   updated_at = NOW()
-               WHERE account_id = $2`,
-              [initialCents, primary.id]
-            );
-            await client.query(
-              `INSERT INTO transactions (reference, user_id, to_account_id, operation_type, amount_cents, currency, exchange_rate, converted_amount_cents, target_currency, description, status, progress_stage, reviewed_by, review_note)
-               VALUES ($1,$2,$3,'admin_adjustment',$4,$5,1,$4,$5,$6,'completed','completed',$7,$8)`,
-              [
-                input.creditRef || `ADM-${Date.now()}`,
-                input.userId,
-                primary.id,
-                initialCents,
-                primary.currency,
-                input.reason || 'Dotation initiale lors de l’activation du compte',
-                input.adminId,
-                input.reason,
-              ]
-            );
-          }
-        }
       } else {
         await client.query(`UPDATE users SET status = 'rejected', updated_at = NOW() WHERE id = $1`, [input.userId]);
         await client.query(

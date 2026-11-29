@@ -49,6 +49,7 @@ type AdminTab =
 interface AdminDashboardStats {
   totalClients: number;
   activeClients: number;
+  inactiveClients?: number;
   pendingRegistrations: number;
   totalAccounts: number;
   activeAccounts: number;
@@ -302,7 +303,7 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
                       {stats.pendingRegistrations} demande(s) d’ouverture de compte en attente d’approbation
                     </div>
                     <p className="mt-0.5 text-xs text-[#64748B] dark:text-slate-300">
-                      Examinez et validez les nouvelles inscriptions client pour activer leurs opérations bancaires.
+                      Examinez les informations saisies et les pièces justificatives avant d’approuver ou de refuser chaque dossier (l’activation s’effectue séparément).
                     </p>
                   </div>
                   <button
@@ -320,7 +321,7 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
                   <div className="text-xs text-[#64748B]">Clients enregistrés</div>
                   <div className="mt-2 font-mono-tabular text-2xl font-bold">{stats.totalClients}</div>
                   <div className="mt-1 text-xs text-[#64748B]">
-                    {stats.activeClients} actif(s) · {stats.pendingRegistrations} en attente
+                    {stats.activeClients} actif(s) · {stats.inactiveClients ?? 0} inactif(s) · {stats.pendingRegistrations} en attente
                   </div>
                 </div>
                 <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">

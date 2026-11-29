@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Eye, Plus, Search, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Download, Eye, FileText, Plus, Search, X } from 'lucide-react';
 import {
   ACCOUNT_TYPE_LABELS,
   AccountStatus,
@@ -7,9 +7,14 @@ import {
   COUNTRIES,
   CURRENCY_LIST,
   CurrencyCode,
+  KYC_ID_DOCUMENT_LABELS,
   formatMoney,
 } from '../../shared/banking.ts';
-import { apiRequest } from '../../services/apiClient.ts';
+import {
+  apiRequest,
+  downloadAuthenticatedFile,
+  fetchAuthenticatedBlob,
+} from '../../services/apiClient.ts';
 import type {
   BankAccount,
   BankCard,
@@ -40,23 +45,37 @@ export function AdminClientsView({
   } | null>(null);
   const [feedback, setFeedback] = useState('');
 
-  // Create client form
+  // Create client form (solde initial toujours à 0,00)
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('+230 5000 0000');
+  const [birthDate, setBirthDate] = useState('1992-01-01');
   const [country, setCountry] = useState(COUNTRIES[0]);
   const [address, setAddress] = useState('Port-Louis, Île Maurice');
   const [preferredCurrency, setPreferredCurrency] = useState<CurrencyCode>('MUR');
   const [password, setPassword] = useState('');
   const [clientPin, setClientPin] = useState('');
-  const [initialBalance, setInitialBalance] = useState('25000');
 
-  const [initialEndowments, setInitialEndowments] = useState<Record<string, string>>({});
   const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
   const [decisionLoadingId, setDecisionLoadingId] = useState<string | null>(null);
+  const [kycPreview, setKycPreview] = useState<{
+    title: string;
+    url: string;
+    mimeType: string;
+    fileName: string;
+  } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (kycPreview?.url) {
+        URL.revokeObjectURL(kycPreview.url);
+      }
+    };
+  }, [kycPreview]);
 
   const pendingRegistrations = clients.filter((c) => c.status === 'pending_approval');
+  const approvedInactiveClients = clients.filter((c) => c.status === 'inactive');
 
   const filtered = clients.filter((c) => {
     const q = query.toLowerCase();
@@ -74,29 +93,60 @@ export function AdminClientsView({
     setSelectedDossier(res);
   };
 
+  const openKycPreview = async (clientId: string, kind: 'id' | 'address', title: string) => {
+    setFeedback('');
+    try {
+      const { blob, contentType, filename } = await fetchAuthenticatedBlob(
+        `/api/admin/clients/${clientId}/kyc/${kind}`
+      );
+      if (kycPreview?.url) URL.revokeObjectURL(kycPreview.url);
+      const url = URL.createObjectURL(blob);
+      setKycPreview({ title, url, mimeType: contentType, fileName: filename });
+    } catch (err: any) {
+      setFeedback(err.message || 'Impossible d’ouvrir le document.');
+    }
+  };
+
+  const downloadKycDocument = async (
+    clientId: string,
+    kind: 'id' | 'address',
+    fallbackName: string
+  ) => {
+    setFeedback('');
+    try {
+      await downloadAuthenticatedFile(
+        `/api/admin/clients/${clientId}/kyc/${kind}?download=1`,
+        fallbackName
+      );
+    } catch (err: any) {
+      setFeedback(err.message || 'Téléchargement du document impossible.');
+    }
+  };
+
   const handleRegistrationDecision = async (id: string, decision: 'approve' | 'reject') => {
     setFeedback('');
     setDecisionLoadingId(id);
     try {
-      const rawAmount = Number(initialEndowments[id] || 0);
-      const initialBalance = Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : 0;
-      await apiRequest(`/api/admin/registrations/${id}/decision`, {
+      const res = await apiRequest<{ message?: string }>(`/api/admin/registrations/${id}/decision`, {
         method: 'POST',
         body: {
           decision,
-          initialBalance,
           reason:
             decisionNotes[id]?.trim() ||
             (decision === 'approve'
-              ? "Dossier d'inscription approuvé par le Super Administrateur"
+              ? "Dossier d'inscription approuvé (en attente d'activation manuelle)"
               : "Demande d'inscription refusée par le service administratif"),
         },
       });
       await onRefresh();
+      if (selectedDossier?.client.id === id) {
+        await openDossier(id);
+      }
       setFeedback(
-        decision === 'approve'
-          ? 'Inscription approuvée : le client et ses comptes sont désormais actifs.'
-          : 'Demande d’inscription refusée.'
+        res.message ||
+          (decision === 'approve'
+            ? 'Demande approuvée : le compte est approuvé mais demeure inactif jusqu’à son activation.'
+            : 'Demande d’inscription refusée.')
       );
     } catch (err: any) {
       setFeedback(err.message);
@@ -119,7 +169,11 @@ export function AdminClientsView({
       if (selectedDossier?.client.id === id) {
         await openDossier(id);
       }
-      setFeedback('Statut du client mis à jour.');
+      setFeedback(
+        status === 'active'
+          ? 'Compte client activé avec succès.'
+          : 'Statut du client mis à jour.'
+      );
     } catch (err: any) {
       setFeedback(err.message);
     }
@@ -140,13 +194,12 @@ export function AdminClientsView({
           lastName,
           email,
           phone,
-          birthDate: '1992-01-01',
+          birthDate,
           country,
           address,
           password,
           pin: clientPin,
           preferredCurrency,
-          initialBalance: Number(initialBalance),
         },
       });
       setShowCreate(false);
@@ -156,7 +209,7 @@ export function AdminClientsView({
       setPassword('');
       setClientPin('');
       await onRefresh();
-      setFeedback('Compte client créé et activé.');
+      setFeedback('Compte client créé avec un solde initial de 0,00 (statut Approuvé · Inactif jusqu’à activation).');
     } catch (err: any) {
       setFeedback(err.message);
     }
@@ -220,6 +273,29 @@ export function AdminClientsView({
             onChange={(e) => setEmail(e.target.value)}
             className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
           />
+          <input
+            type="tel"
+            required
+            placeholder="Téléphone"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+          />
+          <input
+            type="date"
+            required
+            value={birthDate}
+            onChange={(e) => setBirthDate(e.target.value)}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+          />
+          <input
+            type="text"
+            required
+            placeholder="Adresse complète"
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-sm sm:col-span-2 dark:border-slate-700 dark:bg-[#0B1F3A]"
+          />
           <select
             value={country}
             onChange={(e) => setCountry(e.target.value)}
@@ -242,14 +318,9 @@ export function AdminClientsView({
               </option>
             ))}
           </select>
-          <input
-            type="number"
-            min="0"
-            placeholder="Dotation initiale"
-            value={initialBalance}
-            onChange={(e) => setInitialBalance(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-2 font-mono-tabular text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
-          />
+          <div className="flex items-center rounded-lg border border-slate-200 bg-[#F4F6F9] px-3 py-2 font-mono-tabular text-xs font-semibold text-[#0B1F3A] dark:border-slate-700 dark:bg-[#0B1F3A] dark:text-slate-200">
+            Solde à l’ouverture : 0,00 {preferredCurrency}
+          </div>
           <input
             type="password"
             required
@@ -274,7 +345,7 @@ export function AdminClientsView({
             type="submit"
             className="rounded-lg bg-[#0B1F3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] sm:col-span-4 dark:bg-white dark:text-[#0B1F3A]"
           >
-            Créer le client
+            Créer le client (solde 0,00 — statut Inactif)
           </button>
         </form>
       )}
@@ -284,82 +355,237 @@ export function AdminClientsView({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="font-display text-base font-bold text-[#0B1F3A] dark:text-white">
-                Demandes d’inscription en attente d’approbation ({pendingRegistrations.length})
+                Étape 1 — Demandes d’inscription en attente d’approbation ({pendingRegistrations.length})
               </h3>
               <p className="text-xs text-[#64748B] dark:text-slate-300">
-                Chaque nouveau dossier est créé avec un solde initial à 0 jusqu’à validation.
+                Vérifiez toutes les informations saisies et les justificatifs KYC. Chaque compte est créé à 0,00 ; l’approbation passe le compte en statut « Approuvé · Inactif » sans l’activer immédiatement.
               </p>
             </div>
           </div>
 
-          <div className="space-y-3">
-            {pendingRegistrations.map((c) => (
-              <div
-                key={c.id}
-                className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-[#060F1D]"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-[#0B1F3A] dark:text-white">
-                        {c.firstName} {c.lastName}
-                      </span>
-                      <span className="font-mono-tabular text-xs text-[#64748B]">
-                        {c.clientCode}
-                      </span>
+          <div className="space-y-4">
+            {pendingRegistrations.map((c) => {
+              const idTypeLabel = c.kycSummary?.idDocumentType
+                ? KYC_ID_DOCUMENT_LABELS[c.kycSummary.idDocumentType]
+                : 'Non précisé';
+              return (
+                <div
+                  key={c.id}
+                  className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-[#060F1D]"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-[#0B1F3A] dark:text-white">
+                          {c.firstName} {c.lastName}
+                        </span>
+                        <span className="font-mono-tabular text-xs text-[#64748B]">
+                          {c.clientCode}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-xs text-[#64748B]">
+                        Inscrit le {new Date(c.createdAt).toLocaleString('fr-FR')} · Solde initial : 0,00 {c.preferredCurrency}
+                      </div>
                     </div>
-                    <div className="mt-0.5 text-xs text-[#64748B]">
-                      {c.email} · {c.phone} · {c.country} ({c.preferredCurrency}) · Inscrit le{' '}
-                      {new Date(c.createdAt).toLocaleDateString('fr-FR')}
-                    </div>
+                    <StatusText status={c.status} />
                   </div>
-                  <StatusText status={c.status} />
-                </div>
 
-                {canWrite && (
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <div className="flex items-center gap-1.5">
-                      <label className="text-[11px] font-semibold text-[#64748B]">
-                        Dotation ({c.preferredCurrency}) :
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="1"
-                        value={initialEndowments[c.id] ?? '0'}
-                        onChange={(e) =>
-                          setInitialEndowments((prev) => ({ ...prev, [c.id]: e.target.value }))
-                        }
-                        className="w-28 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono-tabular text-xs dark:border-slate-700 dark:bg-[#0B1F3A]"
-                      />
+                  {/* Toutes les informations saisies à l'inscription */}
+                  <div className="grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-[#F4F6F9]/70 p-3 text-xs sm:grid-cols-2 lg:grid-cols-4 dark:border-slate-800 dark:bg-[#0B1F3A]/50">
+                    <div>
+                      <span className="text-[#64748B]">E-mail :</span>{' '}
+                      <span className="font-medium text-[#0B1F3A] dark:text-white">{c.email}</span>
                     </div>
-                    <input
-                      type="text"
-                      placeholder="Note ou motif administratif (optionnel)..."
-                      value={decisionNotes[c.id] ?? ''}
-                      onChange={(e) =>
-                        setDecisionNotes((prev) => ({ ...prev, [c.id]: e.target.value }))
-                      }
-                      className="min-w-[200px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-[#0B1F3A]"
-                    />
-                    <button
-                      type="button"
-                      disabled={decisionLoadingId === c.id}
-                      onClick={() => handleRegistrationDecision(c.id, 'approve')}
-                      className="rounded-lg bg-[#0B1F3A] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#142D4E] disabled:opacity-60 dark:bg-white dark:text-[#0B1F3A]"
-                    >
-                      Approuver & activer
-                    </button>
-                    <button
-                      type="button"
-                      disabled={decisionLoadingId === c.id}
-                      onClick={() => handleRegistrationDecision(c.id, 'reject')}
-                      className="rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-medium hover:bg-[#F4F6F9] disabled:opacity-60 dark:border-slate-700"
-                    >
-                      Refuser
-                    </button>
+                    <div>
+                      <span className="text-[#64748B]">Téléphone :</span>{' '}
+                      <span className="font-medium text-[#0B1F3A] dark:text-white">{c.phone}</span>
+                    </div>
+                    <div>
+                      <span className="text-[#64748B]">Date de naissance :</span>{' '}
+                      <span className="font-mono-tabular font-medium text-[#0B1F3A] dark:text-white">
+                        {c.birthDate}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[#64748B]">Pays / Devise :</span>{' '}
+                      <span className="font-medium text-[#0B1F3A] dark:text-white">
+                        {c.country} ({c.preferredCurrency})
+                      </span>
+                    </div>
+                    <div className="sm:col-span-2 lg:col-span-4">
+                      <span className="text-[#64748B]">Adresse complète :</span>{' '}
+                      <span className="font-medium text-[#0B1F3A] dark:text-white">{c.address}</span>
+                    </div>
                   </div>
-                )}
+
+                  {/* Documents KYC */}
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2.5 text-xs dark:border-slate-800">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[#0B1F3A] dark:text-white">
+                          Pièce d’identité : {idTypeLabel}
+                        </div>
+                        <div className="truncate text-[#64748B]">
+                          {c.kycSummary?.hasIdDocument
+                            ? `${c.kycSummary.idDocumentName} (${Math.round((c.kycSummary.idDocumentSizeBytes || 0) / 1024)} Ko)`
+                            : 'Aucun document transmis'}
+                        </div>
+                      </div>
+                      {c.kycSummary?.hasIdDocument && (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openKycPreview(
+                                c.id,
+                                'id',
+                                `${idTypeLabel} — ${c.firstName} ${c.lastName}`
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-[11px] font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
+                          >
+                            <Eye className="h-3 w-3" />
+                            <span>Voir</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadKycDocument(
+                                c.id,
+                                'id',
+                                c.kycSummary?.idDocumentName || 'piece-identite'
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-[11px] font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
+                          >
+                            <Download className="h-3 w-3" />
+                            <span>Télécharger</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2.5 text-xs dark:border-slate-800">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[#0B1F3A] dark:text-white">
+                          Justificatif de domicile (optionnel)
+                        </div>
+                        <div className="truncate text-[#64748B]">
+                          {c.kycSummary?.hasProofOfAddress
+                            ? `${c.kycSummary.proofOfAddressName} (${Math.round((c.kycSummary.proofOfAddressSizeBytes || 0) / 1024)} Ko)`
+                            : 'Non fourni (optionnel)'}
+                        </div>
+                      </div>
+                      {c.kycSummary?.hasProofOfAddress && (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openKycPreview(
+                                c.id,
+                                'address',
+                                `Justificatif de domicile — ${c.firstName} ${c.lastName}`
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-[11px] font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
+                          >
+                            <Eye className="h-3 w-3" />
+                            <span>Voir</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadKycDocument(
+                                c.id,
+                                'address',
+                                c.kycSummary?.proofOfAddressName || 'justificatif-domicile'
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-[11px] font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
+                          >
+                            <Download className="h-3 w-3" />
+                            <span>Télécharger</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {canWrite && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        placeholder="Note ou motif administratif (optionnel)..."
+                        value={decisionNotes[c.id] ?? ''}
+                        onChange={(e) =>
+                          setDecisionNotes((prev) => ({ ...prev, [c.id]: e.target.value }))
+                        }
+                        className="min-w-[220px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-[#0B1F3A]"
+                      />
+                      <button
+                        type="button"
+                        disabled={decisionLoadingId === c.id}
+                        onClick={() => handleRegistrationDecision(c.id, 'approve')}
+                        className="rounded-lg bg-[#0B1F3A] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#142D4E] disabled:opacity-60 dark:bg-white dark:text-[#0B1F3A]"
+                      >
+                        Approuver (statut Inactif)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={decisionLoadingId === c.id}
+                        onClick={() => handleRegistrationDecision(c.id, 'reject')}
+                        className="rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-medium hover:bg-[#F4F6F9] disabled:opacity-60 dark:border-slate-700"
+                      >
+                        Refuser
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {approvedInactiveClients.length > 0 && (
+        <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+          <div>
+            <h3 className="font-display text-base font-bold text-[#0B1F3A] dark:text-white">
+              Étape 2 — Comptes approuvés en attente d’activation ({approvedInactiveClients.length})
+            </h3>
+            <p className="text-xs text-[#64748B] dark:text-slate-300">
+              Ces dossiers ont déjà été approuvés mais restent inactifs jusqu’à leur activation manuelle.
+            </p>
+          </div>
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {approvedInactiveClients.map((c) => (
+              <div key={c.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
+                <div>
+                  <span className="font-semibold text-[#0B1F3A] dark:text-white">
+                    {c.firstName} {c.lastName}
+                  </span>{' '}
+                  <span className="font-mono-tabular text-[#64748B]">({c.clientCode})</span> ·{' '}
+                  <span className="text-[#64748B]">{c.email}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openDossier(c.id)}
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    <span>Voir dossier</span>
+                  </button>
+                  {canWrite && (
+                    <button
+                      type="button"
+                      onClick={() => handleStatusChange(c.id, 'active')}
+                      className="rounded bg-[#0B1F3A] px-3 py-1 font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+                    >
+                      Activer le compte
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -384,7 +610,7 @@ export function AdminClientsView({
         >
           <option value="all">Tous les statuts</option>
           <option value="pending_approval">En attente d’approbation</option>
-          <option value="inactive">Inactifs</option>
+          <option value="inactive">Approuvés · Inactifs</option>
           <option value="active">Actifs</option>
           <option value="pending_verification">En attente OTP</option>
           <option value="rejected">Refusés</option>
@@ -434,8 +660,17 @@ export function AdminClientsView({
                       className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
                     >
                       <Eye className="h-3.5 w-3.5" />
-                      <span>Fiche</span>
+                      <span>Dossier</span>
                     </button>
+                    {canWrite && c.status === 'pending_approval' && (
+                      <button
+                        type="button"
+                        onClick={() => handleRegistrationDecision(c.id, 'approve')}
+                        className="rounded border border-[#0B1F3A] px-2.5 py-1 text-xs font-semibold text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-400 dark:text-white"
+                      >
+                        Approuver
+                      </button>
+                    )}
                     {canWrite && c.status === 'active' && (
                       <button
                         type="button"
@@ -454,15 +689,16 @@ export function AdminClientsView({
                         Suspendre
                       </button>
                     )}
-                    {canWrite && c.status !== 'active' && (
-                      <button
-                        type="button"
-                        onClick={() => handleStatusChange(c.id, 'active')}
-                        className="rounded bg-[#0B1F3A] px-2.5 py-1 text-xs font-semibold text-white dark:bg-white dark:text-[#0B1F3A]"
-                      >
-                        Activer
-                      </button>
-                    )}
+                    {canWrite &&
+                      (c.status === 'inactive' || c.status === 'suspended' || c.status === 'disabled') && (
+                        <button
+                          type="button"
+                          onClick={() => handleStatusChange(c.id, 'active')}
+                          className="rounded bg-[#0B1F3A] px-2.5 py-1 text-xs font-semibold text-white dark:bg-white dark:text-[#0B1F3A]"
+                        >
+                          Activer
+                        </button>
+                      )}
                   </div>
                 </td>
               </tr>
@@ -477,15 +713,17 @@ export function AdminClientsView({
           <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-700 dark:bg-[#0B1F3A]">
             <div className="flex items-start justify-between border-b border-slate-200 pb-4 dark:border-slate-700">
               <div>
-                <div className="font-mono-tabular text-xs text-[#64748B]">
-                  {selectedDossier.client.clientCode}
+                <div className="flex items-center gap-2.5">
+                  <span className="font-mono-tabular text-xs text-[#64748B]">
+                    {selectedDossier.client.clientCode}
+                  </span>
+                  <StatusText status={selectedDossier.client.status} />
                 </div>
-                <h3 className="font-display text-xl font-bold">
+                <h3 className="mt-1 font-display text-xl font-bold">
                   {selectedDossier.client.firstName} {selectedDossier.client.lastName}
                 </h3>
                 <div className="mt-1 text-xs text-[#64748B]">
-                  {selectedDossier.client.email} · {selectedDossier.client.phone} ·{' '}
-                  {selectedDossier.client.address}, {selectedDossier.client.country}
+                  Inscrit le {new Date(selectedDossier.client.createdAt).toLocaleString('fr-FR')}
                 </div>
               </div>
               <button
@@ -497,6 +735,185 @@ export function AdminClientsView({
               </button>
             </div>
 
+            {/* Informations complètes saisies lors de l'inscription */}
+            <div className="mt-5 rounded-lg border border-slate-200 bg-[#F4F6F9]/70 p-4 dark:border-slate-800 dark:bg-[#060F1D]/60">
+              <h4 className="mb-3 text-xs font-bold uppercase tracking-wider text-[#0B1F3A] dark:text-white">
+                Informations d’inscription du client
+              </h4>
+              <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
+                <div>
+                  <div className="text-[#64748B]">Nom &amp; Prénom</div>
+                  <div className="font-semibold text-[#0B1F3A] dark:text-white">
+                    {selectedDossier.client.firstName} {selectedDossier.client.lastName}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[#64748B]">Adresse e-mail</div>
+                  <div className="font-semibold text-[#0B1F3A] dark:text-white">
+                    {selectedDossier.client.email}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[#64748B]">Téléphone</div>
+                  <div className="font-semibold text-[#0B1F3A] dark:text-white">
+                    {selectedDossier.client.phone}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[#64748B]">Date de naissance</div>
+                  <div className="font-mono-tabular font-semibold text-[#0B1F3A] dark:text-white">
+                    {selectedDossier.client.birthDate}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[#64748B]">Pays &amp; Devise</div>
+                  <div className="font-semibold text-[#0B1F3A] dark:text-white">
+                    {selectedDossier.client.country} ({selectedDossier.client.preferredCurrency})
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[#64748B]">Adresse complète</div>
+                  <div className="font-semibold text-[#0B1F3A] dark:text-white">
+                    {selectedDossier.client.address}
+                  </div>
+                </div>
+              </div>
+
+              {canWrite && (
+                <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+                  {selectedDossier.client.status === 'pending_approval' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleRegistrationDecision(selectedDossier.client.id, 'approve')
+                        }
+                        className="rounded-lg bg-[#0B1F3A] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+                      >
+                        Approuver la demande (statut Inactif)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleRegistrationDecision(selectedDossier.client.id, 'reject')
+                        }
+                        className="rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-medium dark:border-slate-700"
+                      >
+                        Refuser
+                      </button>
+                    </>
+                  )}
+                  {(selectedDossier.client.status === 'inactive' ||
+                    selectedDossier.client.status === 'suspended' ||
+                    selectedDossier.client.status === 'disabled') && (
+                    <button
+                      type="button"
+                      onClick={() => handleStatusChange(selectedDossier.client.id, 'active')}
+                      className="rounded-lg bg-[#0B1F3A] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+                    >
+                      Activer le compte
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Pièces justificatives KYC */}
+            <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="rounded-lg border border-slate-200 p-4 text-xs dark:border-slate-700">
+                <div className="flex items-center gap-2 font-bold text-[#0B1F3A] dark:text-white">
+                  <FileText className="h-4 w-4" />
+                  <span>
+                    Pièce d’identité :{' '}
+                    {selectedDossier.client.kycSummary?.idDocumentType
+                      ? KYC_ID_DOCUMENT_LABELS[selectedDossier.client.kycSummary.idDocumentType]
+                      : 'Non précisée'}
+                  </span>
+                </div>
+                <div className="mt-1 text-[#64748B]">
+                  {selectedDossier.client.kycSummary?.hasIdDocument
+                    ? `${selectedDossier.client.kycSummary.idDocumentName} (${Math.round((selectedDossier.client.kycSummary.idDocumentSizeBytes || 0) / 1024)} Ko)`
+                    : 'Aucun document fourni'}
+                </div>
+                {selectedDossier.client.kycSummary?.hasIdDocument && (
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openKycPreview(
+                          selectedDossier.client.id,
+                          'id',
+                          `Pièce d’identité — ${selectedDossier.client.firstName} ${selectedDossier.client.lastName}`
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 px-3 py-1.5 font-medium hover:bg-[#F4F6F9] dark:border-slate-600"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      <span>Visualiser</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadKycDocument(
+                          selectedDossier.client.id,
+                          'id',
+                          selectedDossier.client.kycSummary?.idDocumentName || 'piece-identite'
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 px-3 py-1.5 font-medium hover:bg-[#F4F6F9] dark:border-slate-600"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Télécharger</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-lg border border-slate-200 p-4 text-xs dark:border-slate-700">
+                <div className="flex items-center gap-2 font-bold text-[#0B1F3A] dark:text-white">
+                  <FileText className="h-4 w-4" />
+                  <span>Justificatif de domicile (optionnel)</span>
+                </div>
+                <div className="mt-1 text-[#64748B]">
+                  {selectedDossier.client.kycSummary?.hasProofOfAddress
+                    ? `${selectedDossier.client.kycSummary.proofOfAddressName} (${Math.round((selectedDossier.client.kycSummary.proofOfAddressSizeBytes || 0) / 1024)} Ko)`
+                    : 'Non fourni par le client (document optionnel)'}
+                </div>
+                {selectedDossier.client.kycSummary?.hasProofOfAddress && (
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openKycPreview(
+                          selectedDossier.client.id,
+                          'address',
+                          `Justificatif de domicile — ${selectedDossier.client.firstName} ${selectedDossier.client.lastName}`
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 px-3 py-1.5 font-medium hover:bg-[#F4F6F9] dark:border-slate-600"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      <span>Visualiser</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadKycDocument(
+                          selectedDossier.client.id,
+                          'address',
+                          selectedDossier.client.kycSummary?.proofOfAddressName || 'justificatif-domicile'
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 px-3 py-1.5 font-medium hover:bg-[#F4F6F9] dark:border-slate-600"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Télécharger</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
             <div className="mt-5 grid grid-cols-1 gap-6 md:grid-cols-2">
               <div>
                 <h4 className="mb-2 text-sm font-bold">
@@ -506,11 +923,14 @@ export function AdminClientsView({
                   {selectedDossier.accounts.map((a) => (
                     <div
                       key={a.id}
-                      className="flex justify-between rounded border border-slate-200 p-2.5 dark:border-slate-700"
+                      className="flex items-center justify-between rounded border border-slate-200 p-2.5 dark:border-slate-700"
                     >
                       <div>
                         <div className="font-semibold">{a.label}</div>
                         <div className="font-mono-tabular text-[#64748B]">{a.accountNumber}</div>
+                        <div className="mt-1">
+                          <StatusText status={a.status} />
+                        </div>
                       </div>
                       <div className="text-right font-mono-tabular font-bold">
                         {formatMoney(a.availableBalanceCents, a.currency)}
@@ -558,6 +978,56 @@ export function AdminClientsView({
                   </div>
                 ))}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* KYC Document Preview Modal */}
+      {kycPreview && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4">
+          <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-[#0B1F3A]">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-700">
+              <div className="min-w-0">
+                <h3 className="truncate font-display text-sm font-bold text-[#0B1F3A] dark:text-white">
+                  {kycPreview.title}
+                </h3>
+                <div className="truncate text-xs text-[#64748B]">{kycPreview.fileName}</div>
+              </div>
+              <div className="flex items-center gap-2">
+                <a
+                  href={kycPreview.url}
+                  download={kycPreview.fileName}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-600"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Télécharger</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setKycPreview(null)}
+                  className="rounded-lg border border-slate-200 p-1.5 dark:border-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto bg-[#F4F6F9] p-4 dark:bg-[#060F1D]">
+              {kycPreview.mimeType === 'application/pdf' ? (
+                <iframe
+                  src={kycPreview.url}
+                  title={kycPreview.title}
+                  className="h-[72vh] w-full rounded-lg border border-slate-200 bg-white dark:border-slate-700"
+                />
+              ) : (
+                <div className="flex justify-center">
+                  <img
+                    src={kycPreview.url}
+                    alt={kycPreview.title}
+                    className="max-h-[72vh] rounded-lg border border-slate-200 object-contain dark:border-slate-700"
+                  />
+                </div>
+              )}
             </div>
           </div>
         </div>

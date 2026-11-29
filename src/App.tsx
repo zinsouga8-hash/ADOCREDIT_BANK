@@ -19,6 +19,20 @@ function AppRouter() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  useEffect(() => {
+    if (pathname.startsWith('/admin')) {
+      document.title = 'ADOCREDIT BANK — Administration';
+    } else if (isAuthenticated && user) {
+      document.title = 'ADOCREDIT BANK — Espace Client';
+    } else if (pathname === '/login') {
+      document.title = 'ADOCREDIT BANK — Connexion';
+    } else if (pathname === '/register') {
+      document.title = 'ADOCREDIT BANK — Ouvrir un compte';
+    } else {
+      document.title = 'ADOCREDIT BANK — Banque numérique';
+    }
+  }, [pathname, isAuthenticated, user]);
+
   const navigatePath = useCallback((nextPath: string) => {
     if (window.location.pathname !== nextPath) {
       window.history.pushState({}, '', nextPath);

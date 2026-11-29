@@ -1,11 +1,16 @@
 import { Router } from 'express';
+import path from 'path';
 import { z } from 'zod';
 import {
   CurrencyCode,
+  KYC_ALLOWED_MIME_TYPES,
+  KYC_ID_DOCUMENT_LABELS,
+  KYC_MAX_FILE_BYTES,
   REGISTRATION_RECEIVED_MESSAGE,
 } from '../../src/shared/banking.ts';
 import { env, isSmtpConfigured } from '../config/env.ts';
 import { bankStore } from '../db/store.ts';
+import type { KycDocumentRecord } from '../db/types.ts';
 import { AuthRequest, requireAuth, sanitizeUser } from '../middleware/auth.ts';
 import { createRateLimiter, getClientMeta, verifyCsrfHeader } from '../middleware/security.ts';
 import {
@@ -248,6 +253,75 @@ router.post('/register/verify-email-otp', verifyCsrfHeader, otpLimiter, async (r
   }
 });
 
+const kycFileInputSchema = z.object({
+  fileName: z.string().trim().min(1, 'Nom de fichier requis').max(180),
+  mimeType: z.enum(KYC_ALLOWED_MIME_TYPES, {
+    error: 'Format accepté : JPG, PNG, WEBP ou PDF.',
+  }),
+  base64Data: z.string().min(16, 'Contenu du document requis').max(6_500_000, 'Fichier trop volumineux (4 Mo max).'),
+});
+
+function sanitizeKycFilename(raw: string, mimeType: string): string {
+  const base = path.basename(raw).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
+  if (base && base !== '.' && base !== '..') return base;
+  const ext =
+    mimeType === 'application/pdf'
+      ? 'pdf'
+      : mimeType === 'image/png'
+      ? 'png'
+      : mimeType === 'image/webp'
+      ? 'webp'
+      : 'jpg';
+  return `document.${ext}`;
+}
+
+function matchesMimeSignature(buf: Buffer, mimeType: string): boolean {
+  if (mimeType === 'image/jpeg') {
+    return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (mimeType === 'image/png') {
+    return (
+      buf.length >= 8 &&
+      buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    );
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  if (mimeType === 'application/pdf') {
+    return buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-';
+  }
+  return false;
+}
+
+function validateAndNormalizeKycFile(
+  input: z.infer<typeof kycFileInputSchema>,
+  label: string
+): KycDocumentRecord {
+  const stripped = input.base64Data.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+  if (!/^[A-Za-z0-9+/=]+$/.test(stripped)) {
+    throw new Error(`${label} : encodage du document invalide.`);
+  }
+  const buf = Buffer.from(stripped, 'base64');
+  if (buf.length === 0 || buf.length > KYC_MAX_FILE_BYTES) {
+    throw new Error(`${label} : la taille du fichier doit être inférieure ou égale à 4 Mo.`);
+  }
+  if (!matchesMimeSignature(buf, input.mimeType)) {
+    throw new Error(`${label} : le contenu du fichier ne correspond pas à un document JPG, PNG, WEBP ou PDF valide.`);
+  }
+  return {
+    fileName: sanitizeKycFilename(input.fileName, input.mimeType),
+    mimeType: input.mimeType,
+    sizeBytes: buf.length,
+    base64Data: buf.toString('base64'),
+    uploadedAt: new Date().toISOString(),
+  };
+}
+
 const completeRegistrationSchema = z.object({
   email: z.string().trim().email('Adresse e-mail invalide').max(200),
   verificationToken: z.string().min(10, 'Validation e-mail requise'),
@@ -263,6 +337,12 @@ const completeRegistrationSchema = z.object({
     .max(128),
   pin: z.string().trim().regex(/^\d{6}$/, 'Le code PIN doit contenir exactement 6 chiffres'),
   preferredCurrency: z.enum(['MUR', 'EUR', 'USD', 'GBP', 'CHF']).default('MUR'),
+  idDocumentType: z.enum(['national_id', 'passport', 'driver_license'], {
+    error:
+      "Veuillez sélectionner le type de pièce d'identité (carte nationale, passeport ou permis de conduire).",
+  }),
+  idDocument: kycFileInputSchema,
+  proofOfAddress: kycFileInputSchema.optional().nullable(),
 });
 
 router.post('/register/complete', verifyCsrfHeader, authLimiter, async (req, res) => {
@@ -279,6 +359,20 @@ router.post('/register/complete', verifyCsrfHeader, authLimiter, async (req, res
     const data = parsed.data;
     const email = data.email.toLowerCase();
     const meta = getClientMeta(req);
+
+    let normalizedIdDoc: KycDocumentRecord;
+    let normalizedAddressDoc: KycDocumentRecord | null = null;
+    try {
+      normalizedIdDoc = validateAndNormalizeKycFile(data.idDocument, "Pièce d'identité");
+      if (data.proofOfAddress) {
+        normalizedAddressDoc = validateAndNormalizeKycFile(
+          data.proofOfAddress,
+          'Justificatif de domicile'
+        );
+      }
+    } catch (fileErr: any) {
+      return res.status(400).json({ error: fileErr?.message || 'Document justificatif invalide.' });
+    }
 
     if (!verifyEmailVerificationToken(data.verificationToken, email)) {
       return res.status(403).json({
@@ -308,6 +402,11 @@ router.post('/register/complete', verifyCsrfHeader, authLimiter, async (req, res
       preferredCurrency: data.preferredCurrency as CurrencyCode,
       emailVerified: true,
       status: 'pending_approval',
+      kycData: {
+        idDocumentType: data.idDocumentType,
+        idDocument: normalizedIdDoc,
+        proofOfAddress: normalizedAddressDoc,
+      },
       roles: ['client'],
     });
 
@@ -330,13 +429,15 @@ router.post('/register/complete', verifyCsrfHeader, authLimiter, async (req, res
       paragraphs: [
         `Bonjour ${user.firstName} ${user.lastName},`,
         REGISTRATION_RECEIVED_MESSAGE,
-        "Vous pouvez dès à présent vous connecter à votre espace personnel pour consulter votre dossier et préparer vos opérations. L'activation complète sera effectuée après examen par notre service administratif.",
+        "Vous pouvez dès à présent vous connecter à votre espace personnel pour consulter votre dossier. Une fois votre demande approuvée puis activée par notre service administratif, toutes vos opérations seront débloquées.",
       ],
       summaryRows: [
         { label: 'Identifiant client', value: user.clientCode },
         { label: 'Titulaire', value: `${user.firstName} ${user.lastName}` },
         { label: 'Compte attribué', value: `${account.accountNumber} (${account.currency})` },
+        { label: 'Solde initial', value: `0,00 ${account.currency}` },
         { label: 'IBAN', value: account.ibanSim },
+        { label: "Pièce d'identité", value: KYC_ID_DOCUMENT_LABELS[data.idDocumentType] },
         { label: 'Statut du dossier', value: "En attente d'approbation" },
       ],
     });
@@ -366,7 +467,7 @@ router.post('/register/complete', verifyCsrfHeader, authLimiter, async (req, res
         subject: `ADOCREDIT BANK — Nouvelle demande d'inscription (${user.clientCode})`,
         title: "Nouvelle demande d'ouverture de compte à examiner",
         paragraphs: [
-          "Une nouvelle demande d'inscription client vient d'être soumise et attend la validation du Super Administrateur.",
+          "Une nouvelle demande d'inscription client vient d'être soumise avec pièce d'identité et attend la validation du Super Administrateur.",
         ],
         summaryRows: [
           { label: 'Identifiant client', value: user.clientCode },
@@ -374,6 +475,11 @@ router.post('/register/complete', verifyCsrfHeader, authLimiter, async (req, res
           { label: 'E-mail', value: user.email },
           { label: 'Pays', value: user.country },
           { label: 'Devise choisie', value: currency },
+          { label: "Pièce d'identité", value: KYC_ID_DOCUMENT_LABELS[data.idDocumentType] },
+          {
+            label: 'Justificatif de domicile',
+            value: normalizedAddressDoc ? 'Fourni' : 'Non fourni (optionnel)',
+          },
           { label: 'Statut', value: "En attente d'approbation" },
         ],
       });
@@ -402,6 +508,8 @@ router.post('/register/complete', verifyCsrfHeader, authLimiter, async (req, res
       detailsJson: {
         country: user.country,
         preferredCurrency: user.preferredCurrency,
+        idDocumentType: data.idDocumentType,
+        hasProofOfAddress: Boolean(normalizedAddressDoc),
         status: 'pending_approval',
       },
     });

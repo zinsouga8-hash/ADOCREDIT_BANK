@@ -5,12 +5,27 @@ import type {
   CardType,
   CurrencyCode,
   FinancingStatus,
+  KycIdDocumentType,
   RoleCode,
   TransactionOperationType,
   TransactionStatus,
   TransferStage,
   UserStatus,
 } from '../../src/shared/banking.ts';
+
+export interface KycDocumentRecord {
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  base64Data: string;
+  uploadedAt: string;
+}
+
+export interface UserKycData {
+  idDocumentType?: KycIdDocumentType;
+  idDocument?: KycDocumentRecord;
+  proofOfAddress?: KycDocumentRecord | null;
+}
 
 export interface DbUser {
   id: string;
@@ -29,6 +44,7 @@ export interface DbUser {
   status: UserStatus;
   failedLoginAttempts: number;
   lockedUntil: string | null;
+  kycData?: UserKycData;
   roles: RoleCode[];
   createdAt: string;
   updatedAt: string;

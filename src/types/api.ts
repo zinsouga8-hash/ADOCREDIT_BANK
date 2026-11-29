@@ -5,6 +5,7 @@ import type {
   CardType,
   CurrencyCode,
   FinancingStatus,
+  KycIdDocumentType,
   PermissionCode,
   RoleCode,
   TransactionOperationType,
@@ -12,6 +13,18 @@ import type {
   TransferStage,
   UserStatus,
 } from '../shared/banking.ts';
+
+export interface KycSummary {
+  idDocumentType: KycIdDocumentType | null;
+  hasIdDocument: boolean;
+  idDocumentName?: string;
+  idDocumentMime?: string;
+  idDocumentSizeBytes?: number;
+  hasProofOfAddress: boolean;
+  proofOfAddressName?: string;
+  proofOfAddressMime?: string;
+  proofOfAddressSizeBytes?: number;
+}
 
 export interface UserProfile {
   id: string;
@@ -27,6 +40,7 @@ export interface UserProfile {
   emailVerified: boolean;
   hasPin?: boolean;
   status: UserStatus;
+  kycSummary?: KycSummary;
   roles: RoleCode[];
   permissions: PermissionCode[];
   isAdminStaff: boolean;

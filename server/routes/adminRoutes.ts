@@ -4,6 +4,7 @@ import {
   COUNTRIES,
   CurrencyCode,
   FINANCING_STATUS_LABELS,
+  KYC_ALLOWED_MIME_TYPES,
   TX_STATUS_LABELS,
   formatMoney,
 } from '../../src/shared/banking.ts';
@@ -278,6 +279,7 @@ router.get('/dashboard', requirePermission('admin:dashboard'), async (_req: Auth
     const stats = {
       totalClients: clients.length,
       activeClients: clients.filter((c) => c.status === 'active').length,
+      inactiveClients: clients.filter((c) => c.status === 'inactive').length,
       pendingRegistrations: clients.filter((c) => c.status === 'pending_approval').length,
       totalAccounts: accounts.length,
       activeAccounts: accounts.filter((a) => a.status === 'active').length,
@@ -331,31 +333,23 @@ router.post('/registrations/:id/decision', requirePermission('clients:write'), a
     const schema = z.object({
       decision: z.enum(['approve', 'reject']),
       reason: z.string().trim().max(240).optional(),
-      initialBalance: z.number().nonnegative().max(10_000_000).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Décision invalide.' });
     }
-    const { decision, initialBalance } = parsed.data;
+    const { decision } = parsed.data;
     const reason =
       parsed.data.reason?.trim() ||
       (decision === 'approve'
-        ? "Compte approuvé et activé par l'administration."
+        ? "Demande d'ouverture de compte approuvée (en attente d'activation manuelle)."
         : "Demande d'ouverture de compte non retenue.");
-
-    const initialBalanceCents =
-      decision === 'approve' && initialBalance && initialBalance > 0
-        ? Math.round(initialBalance * 100)
-        : 0;
 
     const result = await bankStore.approveOrRejectRegistration({
       userId: req.params.id,
       decision,
       adminId: req.user!.id,
       reason,
-      initialBalanceCents,
-      creditRef: generateRef('ADM'),
     });
 
     const primaryAccount = result.accounts[0];
@@ -363,18 +357,18 @@ router.post('/registrations/:id/decision', requirePermission('clients:write'), a
       to: result.user.email,
       subject:
         decision === 'approve'
-          ? 'ADOCREDIT BANK — Votre compte est approuvé et activé'
+          ? 'ADOCREDIT BANK — Votre compte est approuvé (en attente d’activation)'
           : "ADOCREDIT BANK — Suite donnée à votre demande d'inscription",
       title:
         decision === 'approve'
-          ? 'Compte client approuvé et activé'
+          ? 'Demande approuvée — Activation en attente'
           : "Demande d'ouverture de compte refusée",
       paragraphs:
         decision === 'approve'
           ? [
               `Bonjour ${result.user.firstName} ${result.user.lastName},`,
-              'Nous avons le plaisir de vous informer que votre demande d’inscription auprès d’ADOCREDIT BANK a été approuvée.',
-              'Votre espace client et votre compte bancaire sont désormais pleinement actifs pour effectuer toutes vos opérations (dépôts, retraits, virements et gestion de cartes).',
+              "Votre demande d'inscription auprès d'ADOCREDIT BANK a été approuvée par notre service administratif.",
+              "Votre compte bancaire a bien été approuvé avec un solde initial de 0,00, mais il demeure actuellement inactif jusqu'à son activation finale par l'administration.",
             ]
           : [
               `Bonjour ${result.user.firstName} ${result.user.lastName},`,
@@ -387,12 +381,13 @@ router.post('/registrations/:id/decision', requirePermission('clients:write'), a
           ? [
               { label: 'Compte', value: `${primaryAccount.accountNumber} (${primaryAccount.currency})` },
               { label: 'IBAN', value: primaryAccount.ibanSim },
+              { label: 'Solde', value: formatMoney(primaryAccount.availableBalanceCents, primaryAccount.currency) },
             ]
           : []),
-        ...(initialBalanceCents > 0 && primaryAccount
-          ? [{ label: 'Dotation initiale créditée', value: formatMoney(initialBalanceCents, primaryAccount.currency) }]
-          : []),
-        { label: 'Statut', value: decision === 'approve' ? 'Actif' : 'Refusé' },
+        {
+          label: 'Statut',
+          value: decision === 'approve' ? 'Approuvé · Inactif (activation en attente)' : 'Refusé',
+        },
       ],
     });
 
@@ -401,11 +396,11 @@ router.post('/registrations/:id/decision', requirePermission('clients:write'), a
       category: 'account',
       title:
         decision === 'approve'
-          ? 'Compte approuvé et activé'
+          ? 'Compte approuvé — Activation en attente'
           : "Demande d'ouverture refusée",
       message:
         decision === 'approve'
-          ? `Votre compte ADOCREDIT BANK (${result.user.clientCode}) est désormais actif.`
+          ? `Votre dossier (${result.user.clientCode}) a été approuvé. Votre compte demeure inactif jusqu’à son activation par l’administration.`
           : `Votre demande d'ouverture a été refusée. Motif : ${reason}`,
       emailSent: mailRes.sent,
     });
@@ -415,7 +410,7 @@ router.post('/registrations/:id/decision', requirePermission('clients:write'), a
       targetUserId: result.user.id,
       actionType: `registration.${decision}`,
       reason,
-      payloadJson: { initialBalanceCents },
+      payloadJson: { resultingStatus: result.user.status },
     });
 
     const meta = getClientMeta(req);
@@ -427,7 +422,7 @@ router.post('/registrations/:id/decision', requirePermission('clients:write'), a
       outcome: 'success',
       ipAddress: meta.ipAddress,
       userAgent: meta.userAgent,
-      detailsJson: { targetUserId: result.user.id, initialBalanceCents },
+      detailsJson: { targetUserId: result.user.id, resultingStatus: result.user.status },
     });
 
     res.json({
@@ -435,7 +430,7 @@ router.post('/registrations/:id/decision', requirePermission('clients:write'), a
       accounts: result.accounts,
       message:
         decision === 'approve'
-          ? 'Client et compte activés avec succès.'
+          ? 'Demande approuvée : le compte est désormais approuvé mais demeure inactif jusqu’à son activation.'
           : "Demande d'inscription refusée.",
     });
   } catch (err: any) {
@@ -494,6 +489,33 @@ router.get('/clients/:id', requirePermission('clients:read'), async (req, res) =
   });
 });
 
+router.get('/clients/:id/kyc/:kind', requirePermission('clients:read'), async (req, res) => {
+  const kind = req.params.kind;
+  if (kind !== 'id' && kind !== 'address') {
+    return res.status(400).json({ error: 'Type de document KYC invalide.' });
+  }
+  const client = await bankStore.getUserById(req.params.id);
+  if (!client) return res.status(404).json({ error: 'Client introuvable.' });
+
+  const doc = kind === 'id' ? client.kycData?.idDocument : client.kycData?.proofOfAddress;
+  if (!doc || !doc.base64Data) {
+    return res.status(404).json({ error: 'Document KYC introuvable.' });
+  }
+  if (!(KYC_ALLOWED_MIME_TYPES as readonly string[]).includes(doc.mimeType)) {
+    return res.status(400).json({ error: 'Type de fichier non autorisé.' });
+  }
+
+  const buffer = Buffer.from(doc.base64Data, 'base64');
+  const safeName = (doc.fileName || `kyc-${kind}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Content-Type', doc.mimeType);
+  res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
+  res.send(buffer);
+});
+
 const adminCreateClientSchema = z.object({
   firstName: z.string().trim().min(2).max(80),
   lastName: z.string().trim().min(2).max(80),
@@ -505,7 +527,6 @@ const adminCreateClientSchema = z.object({
   password: z.string().min(8).max(128),
   pin: z.string().trim().regex(/^\d{6}$/, 'Code PIN client à 6 chiffres requis'),
   preferredCurrency: z.enum(['MUR', 'EUR', 'USD', 'GBP', 'CHF']).default('MUR'),
-  initialBalance: z.number().nonnegative().max(10_000_000).default(0),
 });
 
 router.post('/clients', requirePermission('clients:write'), async (req: AuthRequest, res) => {
@@ -530,12 +551,12 @@ router.post('/clients', requirePermission('clients:write'), async (req: AuthRequ
       pinHash,
       preferredCurrency: d.preferredCurrency as CurrencyCode,
       emailVerified: true,
-      status: 'active',
+      status: 'inactive',
       roles: ['client'],
       assignedBy: req.user!.id,
     });
 
-    const account = await bankStore.createAccount({
+    await bankStore.createAccount({
       userId: client.id,
       accountNumber: generateSimAccountNumber(),
       ibanSim: generateSimIban(client.country),
@@ -543,27 +564,14 @@ router.post('/clients', requirePermission('clients:write'), async (req: AuthRequ
       currency: client.preferredCurrency,
       label: `Compte courant principal (${client.preferredCurrency})`,
       initialBalanceCents: 0,
+      status: 'inactive',
     });
-
-    if (d.initialBalance > 0) {
-      await bankStore.executeAtomicTransaction({
-        reference: generateRef('ADM'),
-        userId: client.id,
-        toAccountId: account.id,
-        operationType: 'admin_adjustment',
-        amountCents: Math.round(d.initialBalance * 100),
-        currency: account.currency,
-        description: 'Dotation initiale créée par l’administration',
-        reviewedBy: req.user!.id,
-        adminDirection: 'credit',
-      });
-    }
 
     await bankStore.recordAdminAction({
       adminUserId: req.user!.id,
       targetUserId: client.id,
       actionType: 'client.create',
-      reason: 'Création manuelle d’un profil client',
+      reason: 'Création manuelle d’un profil client (solde 0,00 — inactif)',
       payloadJson: { clientCode: client.clientCode },
     });
 

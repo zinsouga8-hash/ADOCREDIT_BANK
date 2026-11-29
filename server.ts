@@ -28,7 +28,7 @@ async function startServer() {
     })
   );
 
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '12mb' }));
 
   // Allow configured frontend origins (e.g. Netlify frontend -> Render backend)
   app.use('/api', (req, res, next) => {
