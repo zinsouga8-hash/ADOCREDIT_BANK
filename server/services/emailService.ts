@@ -195,7 +195,7 @@ export function buildInstitutionalEmailHtml(
     <div style="max-width:600px;margin:0 auto;background:#FFFFFF;border:1px solid #CBD5E1;border-radius:10px;overflow:hidden;">
       <div style="background:#0B1F3A;padding:24px 28px;color:#FFFFFF;">
         <div style="font-size:19px;font-weight:700;letter-spacing:0.6px;">ADOCREDIT BANK</div>
-        <div style="font-size:12px;color:#CBD5E1;margin-top:4px;">Banque numérique · ${escapeHtml(OFFICIAL_DOMAIN)} · 24 Avenue de l’Opéra, 75001 Paris, France</div>
+        <div style="font-size:12px;color:#CBD5E1;margin-top:4px;">Banque numérique · ${escapeHtml(OFFICIAL_DOMAIN)}</div>
       </div>
       <div style="padding:28px;background:#FFFFFF;">
         <h2 style="margin:0 0 16px;color:#0B1F3A;font-size:20px;font-weight:700;">${escapeHtml(title)}</h2>
@@ -206,8 +206,11 @@ export function buildInstitutionalEmailHtml(
         <p style="margin:0 0 8px;color:#0B1F3A;font-size:12px;line-height:1.5;">
           Service client : <a href="mailto:support@adocreditbank.online" style="color:#0B1F3A;font-weight:600;">support@adocreditbank.online</a> · WhatsApp : <a href="https://wa.me/33748270782" style="color:#0B1F3A;font-weight:600;">+33 7 48 27 07 82</a>
         </p>
+        <p style="margin:0 0 6px;color:#64748B;font-size:12px;line-height:1.5;">
+          ADOCREDIT BANK — 24 Avenue de l’Opéra, 75001 Paris, France.
+        </p>
         <p style="margin:0;color:#64748B;font-size:12px;line-height:1.5;">
-          ADOCREDIT BANK — Banque numérique. Ce message automatique est envoyé depuis ${escapeHtml(DEFAULT_NOREPLY_EMAIL)}. Ne communiquez jamais votre mot de passe, votre code PIN ou vos codes OTP à un tiers.
+          Banque numérique. Ce message automatique est envoyé depuis ${escapeHtml(DEFAULT_NOREPLY_EMAIL)}. Ne communiquez jamais votre mot de passe, votre code PIN ou vos codes OTP à un tiers.
         </p>
       </div>
     </div>

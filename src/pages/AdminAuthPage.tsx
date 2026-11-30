@@ -94,16 +94,16 @@ export function AdminAuthPage({ onReturnPublic }: { onReturnPublic: () => void }
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-white text-[#0B1F3A] dark:bg-[#060F1D] dark:text-slate-100">
-      <header className="flex items-center justify-between gap-6 border-b border-slate-200 bg-white px-6 py-4 dark:border-slate-800 dark:bg-[#0B1F3A]">
-        <div className="flex items-center gap-2.5">
-          <Shield className="h-5 w-5 text-[#0B1F3A] dark:text-white" />
-          <span className="font-display text-base font-bold tracking-tight">
+    <div className="flex min-h-screen flex-col overflow-x-hidden bg-white text-[#0B1F3A] dark:bg-[#060F1D] dark:text-slate-100">
+      <header className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-3 sm:gap-6 sm:px-6 sm:py-4 dark:border-slate-800 dark:bg-[#0B1F3A]">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
+          <Shield className="h-5 w-5 shrink-0 text-[#0B1F3A] dark:text-white" />
+          <span className="truncate font-display text-sm font-bold tracking-tight sm:text-base">
             ADOCREDIT BANK — Administration
           </span>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
           <LanguageSelector compact />
           <button
             type="button"
@@ -116,16 +116,16 @@ export function AdminAuthPage({ onReturnPublic }: { onReturnPublic: () => void }
           <button
             type="button"
             onClick={onReturnPublic}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-700 dark:text-white dark:hover:bg-[#142D4E]"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-semibold text-[#0B1F3A] hover:bg-[#F4F6F9] sm:px-3.5 dark:border-slate-700 dark:text-white dark:hover:bg-[#142D4E]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Retour au site</span>
+            <span className="hidden sm:inline">Retour au site</span>
           </button>
         </div>
       </header>
 
-      <main className="flex flex-1 items-center justify-center bg-[#F4F6F9] px-6 py-12 dark:bg-[#060F1D]">
-        <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-8 shadow-sm dark:border-slate-800 dark:bg-[#0B1F3A]">
+      <main className="flex flex-1 items-center justify-center bg-[#F4F6F9] px-4 py-8 sm:px-6 sm:py-12 dark:bg-[#060F1D]">
+        <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8 dark:border-slate-800 dark:bg-[#0B1F3A]">
           {isAuthenticated && user && !user.isAdminStaff ? (
             <div className="space-y-4">
               <div className="flex items-center gap-2 text-sm font-bold text-[#0B1F3A] dark:text-white">
@@ -271,7 +271,7 @@ export function AdminAuthPage({ onReturnPublic }: { onReturnPublic: () => void }
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full rounded-lg bg-[#0B1F3A] px-5 py-3 text-sm font-semibold text-white hover:bg-[#142D4E] disabled:opacity-60 dark:bg-white dark:text-[#0B1F3A]"
+                className="w-full rounded-lg bg-emerald-600 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
               >
                 {loading ? 'Initialisation...' : 'Créer le Super Administrateur'}
               </button>
@@ -343,7 +343,7 @@ export function AdminAuthPage({ onReturnPublic }: { onReturnPublic: () => void }
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full rounded-lg bg-[#0B1F3A] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#142D4E] disabled:opacity-60 dark:bg-white dark:text-[#0B1F3A]"
+                className="w-full rounded-lg bg-emerald-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
               >
                 {loading ? 'Vérification...' : 'Ouvrir la session administrateur'}
               </button>

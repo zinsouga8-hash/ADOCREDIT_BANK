@@ -187,7 +187,7 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
   const primaryRoleLabel = user?.roles[0] ? ROLE_LABELS[user.roles[0]] : 'Administration';
 
   return (
-    <div className="flex min-h-screen bg-white text-[#0B1F3A] dark:bg-[#060F1D] dark:text-slate-100">
+    <div className="flex min-h-screen overflow-x-hidden bg-white text-[#0B1F3A] dark:bg-[#060F1D] dark:text-slate-100">
       <aside className="hidden w-64 shrink-0 flex-col bg-[#0B1F3A] text-white lg:flex">
         <div className="border-b border-white/10 px-6 py-5">
           <div className="font-display text-lg font-bold tracking-tight">ADOCREDIT BANK</div>
@@ -278,17 +278,19 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
 
       <div className="flex min-w-0 flex-1 flex-col">
 
-        <header className="flex items-center justify-between gap-8 border-b border-slate-200 bg-white px-6 py-3.5 dark:border-slate-800 dark:bg-[#0B1F3A]">
-          <div className="flex items-center gap-3">
+        <header className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-3 sm:gap-6 sm:px-6 sm:py-3.5 dark:border-slate-800 dark:bg-[#0B1F3A]">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
+              aria-label="Ouvrir le menu"
               className="rounded-lg border border-slate-200 p-2 lg:hidden dark:border-slate-700"
             >
               <Menu className="h-4 w-4" />
             </button>
-            <div className="text-sm font-semibold">
-              Administration ADOCREDIT BANK / {navItems.find((i) => i.id === tab)?.label}
+            <div className="truncate text-xs font-semibold sm:text-sm">
+              <span className="hidden sm:inline">Administration ADOCREDIT BANK / </span>
+              {navItems.find((i) => i.id === tab)?.label}
             </div>
           </div>
 
@@ -300,11 +302,12 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
             <span className="font-semibold text-[#0B1F3A] dark:text-white">{primaryRoleLabel}</span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <LanguageSelector compact />
             <button
               type="button"
               onClick={toggleDarkMode}
+              aria-label="Basculer le thème"
               className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700"
             >
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -312,14 +315,14 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
             <button
               type="button"
               onClick={loadAdminData}
-              className="rounded-lg bg-[#0B1F3A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+              className="rounded-lg bg-[#0B1F3A] px-2.5 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] sm:px-3.5 dark:bg-white dark:text-[#0B1F3A]"
             >
               Actualiser
             </button>
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 p-6 sm:p-8">
+        <main className="mx-auto w-full max-w-6xl flex-1 p-4 sm:p-8">
           {tab === 'dashboard' && stats && (
             <div className="space-y-8">
               <div>

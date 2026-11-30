@@ -12,9 +12,12 @@ import {
   MessageCircle,
   ShieldCheck,
   Wallet,
+  X,
 } from 'lucide-react';
 import { apiRequest } from '../services/apiClient.ts';
 import {
+  FINANCING_OFFERS,
+  FinancingOfferInfo,
   SUPPORT_EMAIL,
   SUPPORT_WHATSAPP_DISPLAY,
   SUPPORT_WHATSAPP_URL,
@@ -29,6 +32,7 @@ export function LandingPage({
   const [heroImgError, setHeroImgError] = useState(false);
   const [secImgError, setSecImgError] = useState(false);
   const [supportEmail, setSupportEmail] = useState(SUPPORT_EMAIL);
+  const [selectedOffer, setSelectedOffer] = useState<FinancingOfferInfo | null>(null);
 
   useEffect(() => {
     apiRequest<{ supportEmail?: string }>('/api/public/config')
@@ -39,12 +43,12 @@ export function LandingPage({
   }, []);
 
   return (
-    <div className="min-h-screen bg-white text-[#0B1F3A] dark:bg-[#060F1D] dark:text-slate-100">
+    <div className="min-h-screen overflow-x-hidden bg-white text-[#0B1F3A] dark:bg-[#060F1D] dark:text-slate-100">
       <PublicTopBar currentView="home" onNavigate={onNavigate} />
 
       {/* 1. HERO SECTION */}
       <section className="border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-[#060F1D]">
-        <div className="mx-auto grid max-w-7xl grid-cols-1 items-center gap-12 px-6 py-16 lg:grid-cols-12 lg:py-24">
+        <div className="mx-auto grid max-w-7xl grid-cols-1 items-center gap-12 px-4 py-12 sm:px-6 lg:grid-cols-12 lg:py-24">
           <div className="space-y-6 lg:col-span-6">
             <div className="inline-flex items-center gap-2 border-l-2 border-[#0B1F3A] pl-3 text-xs font-semibold tracking-wider text-[#142D4E] uppercase dark:border-white dark:text-slate-300">
               <Building2 className="h-4 w-4" />
@@ -66,7 +70,7 @@ export function LandingPage({
               <button
                 type="button"
                 onClick={() => onNavigate('register')}
-                className="inline-flex items-center gap-2 rounded-lg bg-[#0B1F3A] px-6 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A] dark:hover:bg-slate-200"
+                className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-6 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-700"
               >
                 <span>Ouvrir un compte</span>
                 <ArrowRight className="h-4 w-4" />
@@ -207,8 +211,91 @@ export function LandingPage({
         </div>
       </section>
 
+      {/* 2B. OFFRES DE FINANCEMENT */}
+      <section id="financements" className="border-t border-slate-200 bg-white py-20 dark:border-slate-800 dark:bg-[#060F1D]">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6">
+          <div className="max-w-2xl">
+            <div className="text-xs font-bold tracking-wider text-[#142D4E] uppercase dark:text-slate-300">
+              Offres de financement
+            </div>
+            <h2 className="mt-2 font-display text-3xl font-bold text-[#0B1F3A] dark:text-white">
+              Des solutions de financement adaptées à chaque projet
+            </h2>
+            <p className="mt-3 text-sm leading-relaxed text-[#64748B] dark:text-slate-300">
+              Simulez et préparez votre demande de financement en ligne. Les montants et taux
+              affichés sont strictement indicatifs et sans engagement contractuel.
+            </p>
+          </div>
+
+          <div className="mt-12 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+            {FINANCING_OFFERS.map((offer) => (
+              <div
+                key={offer.id}
+                className="flex flex-col justify-between rounded-xl border border-slate-200 bg-[#F4F6F9]/50 p-6 dark:border-slate-800 dark:bg-[#0B1F3A]"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold tracking-wider text-[#142D4E] uppercase dark:text-slate-300">
+                      {offer.subtitle}
+                    </span>
+                    <Landmark className="h-4 w-4 shrink-0 text-[#0B1F3A] dark:text-white" />
+                  </div>
+                  <h3 className="mt-2 font-display text-xl font-bold text-[#0B1F3A] dark:text-white">
+                    {offer.title}
+                  </h3>
+                  <p className="mt-2 text-xs leading-relaxed text-[#64748B] dark:text-slate-300">
+                    {offer.summary}
+                  </p>
+
+                  <div className="mt-4 space-y-1.5 rounded-lg border border-slate-200 bg-white p-3.5 text-xs dark:border-slate-700 dark:bg-[#060F1D]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#64748B]">Montant indicatif</span>
+                      <span className="font-mono-tabular font-semibold text-[#0B1F3A] dark:text-white">
+                        {offer.amountRange}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#64748B]">Durée</span>
+                      <span className="font-mono-tabular font-semibold text-[#0B1F3A] dark:text-white">
+                        {offer.durationRange}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#64748B]">Taux indicatif</span>
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                        {offer.indicativeRate}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="mt-2.5 text-[11px] italic text-[#64748B] dark:text-slate-400">
+                    {offer.disclaimer}
+                  </p>
+                </div>
+
+                <div className="mt-5 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedOffer(offer)}
+                    className="flex-1 rounded-lg border border-[#0B1F3A] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#0B1F3A] hover:bg-[#F4F6F9] whitespace-nowrap dark:border-slate-500 dark:bg-transparent dark:text-white dark:hover:bg-[#142D4E]"
+                  >
+                    Découvrir cette offre
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('register')}
+                    className="flex-1 rounded-lg bg-emerald-600 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+                  >
+                    Faire une demande
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
       {/* 3. AVANTAGES DE LA PLATEFORME */}
-      <section id="avantages" className="bg-white py-20 dark:bg-[#060F1D]">
+      <section id="avantages" className="border-t border-slate-200 bg-white py-20 dark:border-slate-800 dark:bg-[#060F1D]">
         <div className="mx-auto max-w-7xl px-6">
           <div className="grid grid-cols-1 gap-12 lg:grid-cols-12 lg:items-center">
             <div className="space-y-4 lg:col-span-5">
@@ -417,6 +504,91 @@ export function LandingPage({
       </section>
 
       <PublicFooter onNavigate={onNavigate} />
+
+      {selectedOffer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="max-h-[85vh] w-full max-w-xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 text-[#0B1F3A] shadow-lg dark:border-slate-700 dark:bg-[#0B1F3A] dark:text-slate-100">
+            <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-700">
+              <div>
+                <div className="text-[11px] font-bold tracking-wider text-[#64748B] uppercase dark:text-slate-300">
+                  {selectedOffer.subtitle}
+                </div>
+                <h3 className="mt-1 font-display text-xl font-bold">{selectedOffer.title}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedOffer(null)}
+                aria-label="Fermer"
+                className="rounded-lg border border-slate-200 p-1.5 hover:bg-[#F4F6F9] dark:border-slate-700 dark:hover:bg-[#142D4E]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-4 text-sm">
+              <p className="leading-relaxed text-[#334155] dark:text-slate-200">
+                {selectedOffer.summary}
+              </p>
+
+              <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-[#F4F6F9] p-4 text-xs sm:grid-cols-3 dark:border-slate-700 dark:bg-[#060F1D]">
+                <div>
+                  <div className="text-[#64748B]">Montant</div>
+                  <div className="mt-0.5 font-mono-tabular font-bold">{selectedOffer.amountRange}</div>
+                </div>
+                <div>
+                  <div className="text-[#64748B]">Durée</div>
+                  <div className="mt-0.5 font-mono-tabular font-bold">{selectedOffer.durationRange}</div>
+                </div>
+                <div>
+                  <div className="text-[#64748B]">Taux indicatif</div>
+                  <div className="mt-0.5 font-bold text-emerald-700 dark:text-emerald-400">
+                    {selectedOffer.indicativeRate}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <h4 className="text-xs font-bold tracking-wider text-[#0B1F3A] uppercase dark:text-white">
+                  Modalités indicatives
+                </h4>
+                <ul className="mt-2 space-y-2 text-xs text-[#334155] dark:text-slate-300">
+                  {selectedOffer.conditions.map((cond) => (
+                    <li key={cond} className="flex items-start gap-2">
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                      <span>{cond}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200">
+                {selectedOffer.disclaimer} ADOCREDIT BANK est une plateforme de banque numérique technique et ne constitue pas un établissement de crédit agréé.
+              </div>
+            </div>
+
+            <div className="mt-6 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedOffer(null)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold dark:border-slate-700"
+              >
+                Fermer
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedOffer(null);
+                  onNavigate('register');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+              >
+                <span>Faire une demande</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -78,6 +78,14 @@ export interface DbSession {
   createdAt: string;
 }
 
+export interface AccountSecurityCodes {
+  catCode: string;
+  cotCode: string;
+  taxCode: string;
+  cftCode: string;
+  updatedAt?: string;
+}
+
 export interface DbAccount {
   id: string;
   userId: string;
@@ -89,6 +97,7 @@ export interface DbAccount {
   status: AccountStatus;
   availableBalanceCents: number;
   ledgerBalanceCents: number;
+  securityCodes?: AccountSecurityCodes;
   createdAt: string;
   updatedAt: string;
 }

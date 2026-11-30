@@ -663,7 +663,7 @@ export function AuthPortal({
                     <button
                       type="submit"
                       disabled={loading || preOtpCode.length !== 6}
-                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-3 text-sm font-semibold text-white hover:bg-[#142D4E] disabled:opacity-60 dark:bg-white dark:text-[#0B1F3A]"
+                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
                     >
                       <CheckCircle2 className="h-4 w-4" />
                       <span>{loading ? 'Validation...' : 'Confirmer mon adresse e-mail'}</span>
@@ -1020,7 +1020,7 @@ export function AuthPortal({
                     <button
                       type="submit"
                       disabled={loading}
-                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#142D4E] disabled:opacity-60 dark:bg-white dark:text-[#0B1F3A]"
+                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
                     >
                       <span>
                         {loading ? 'Ouverture du compte...' : 'Finaliser et ouvrir mon compte'}
@@ -1061,7 +1061,7 @@ export function AuthPortal({
                 <button
                   type="submit"
                   disabled={loading || legacyOtpCode.length !== 6}
-                  className="w-full rounded-lg bg-[#0B1F3A] px-5 py-3 text-sm font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+                  className="w-full rounded-lg bg-emerald-600 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
                 >
                   {loading ? 'Vérification...' : 'Valider le code OTP'}
                 </button>

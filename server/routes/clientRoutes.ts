@@ -1,11 +1,10 @@
-import crypto from 'crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import {
   ACCOUNT_TYPE_LABELS,
   CARD_TYPE_LABELS,
   CurrencyCode,
-  INACTIVE_ACCOUNT_OPERATION_ERROR,
+  INACTIVE_ACCOUNT_IMPOSSIBLE_MESSAGE,
   SUPPORT_EMAIL,
   SUPPORT_WHATSAPP_DISPLAY,
   SUPPORT_WHATSAPP_RAW,
@@ -21,7 +20,7 @@ import {
 } from '../../src/shared/banking.ts';
 import { env, isSmtpConfigured } from '../config/env.ts';
 import { bankStore } from '../db/store.ts';
-import type { DbTransaction } from '../db/types.ts';
+import type { DbAccount, DbTransaction } from '../db/types.ts';
 import { AuthRequest, requireAuth } from '../middleware/auth.ts';
 import { createRateLimiter, getClientMeta } from '../middleware/security.ts';
 import {
@@ -35,11 +34,11 @@ import {
   generateTransactionReceiptPdf,
 } from '../services/pdfService.ts';
 import {
+  generateCustomAccountIdentifier,
   generateNumericOtp,
   generateRef,
   generateSimAccountNumber,
   generateSimExpiry,
-  generateSimIban,
   generateSimMaskedPan,
   hashToken,
   verifyPassword,
@@ -60,6 +59,11 @@ function isAccountOperational(
   account: { status: string }
 ): boolean {
   return user.status === 'active' && account.status === 'active';
+}
+
+function sanitizeClientAccount(account: DbAccount) {
+  const { securityCodes: _hiddenCodes, ...safe } = account;
+  return safe;
 }
 
 function sanitizeClientTransaction(tx: DbTransaction) {
@@ -92,7 +96,7 @@ router.get('/overview', async (req: AuthRequest, res) => {
       ]);
 
     res.json({
-      accounts,
+      accounts: accounts.map(sanitizeClientAccount),
       cards,
       transactions: transactions.map(sanitizeClientTransaction),
       notifications,
@@ -110,7 +114,7 @@ router.get('/overview', async (req: AuthRequest, res) => {
 // -----------------------------------------------------------------------------
 router.get('/accounts', async (req: AuthRequest, res) => {
   const accounts = await bankStore.listUserAccounts(req.user!.id);
-  res.json({ accounts });
+  res.json({ accounts: accounts.map(sanitizeClientAccount) });
 });
 
 const createAccountSchema = z.object({
@@ -132,7 +136,7 @@ router.post('/accounts', async (req: AuthRequest, res) => {
     const account = await bankStore.createAccount({
       userId: user.id,
       accountNumber: generateSimAccountNumber(),
-      ibanSim: generateSimIban(user.country),
+      ibanSim: generateCustomAccountIdentifier(),
       accountType,
       currency: currency as CurrencyCode,
       label,
@@ -159,7 +163,7 @@ router.post('/accounts', async (req: AuthRequest, res) => {
       detailsJson: { accountId: account.id, accountType, currency },
     });
 
-    res.status(201).json({ account });
+    res.status(201).json({ account: sanitizeClientAccount(account) });
   } catch (err) {
     console.error('[CREATE-ACCOUNT-ERROR]', err);
     res.status(500).json({ error: 'Erreur lors de l’ouverture du compte.' });
@@ -194,7 +198,7 @@ router.post('/transactions/deposit', async (req: AuthRequest, res) => {
     }
     if (!isAccountOperational(user, account)) {
       return res.status(403).json({
-        error: INACTIVE_ACCOUNT_OPERATION_ERROR,
+        error: INACTIVE_ACCOUNT_IMPOSSIBLE_MESSAGE,
         accountInactive: true,
       });
     }
@@ -247,10 +251,10 @@ router.post('/transactions/transfer/request-otp', transferOtpLimiter, async (req
         return res.status(404).json({ error: 'Compte source introuvable.' });
       }
       if (!isAccountOperational(user, acc)) {
-        return res.status(403).json({ error: INACTIVE_ACCOUNT_OPERATION_ERROR, accountInactive: true });
+        return res.status(403).json({ error: INACTIVE_ACCOUNT_IMPOSSIBLE_MESSAGE, accountInactive: true });
       }
     } else if (user.status !== 'active') {
-      return res.status(403).json({ error: INACTIVE_ACCOUNT_OPERATION_ERROR, accountInactive: true });
+      return res.status(403).json({ error: INACTIVE_ACCOUNT_IMPOSSIBLE_MESSAGE, accountInactive: true });
     }
 
     if (!isSmtpConfigured) {
@@ -376,7 +380,7 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
         detailsJson: { userStatus: user.status, accountStatus: fromAccount.status },
       });
       return res.status(403).json({
-        error: INACTIVE_ACCOUNT_OPERATION_ERROR,
+        error: INACTIVE_ACCOUNT_IMPOSSIBLE_MESSAGE,
         accountInactive: true,
         supportEmail: env.zohoSupportEmail || SUPPORT_EMAIL,
         supportWhatsapp: SUPPORT_WHATSAPP_RAW,
@@ -433,7 +437,7 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
       }
       if (toAcc.status !== 'active') {
         return res.status(403).json({
-          error: INACTIVE_ACCOUNT_OPERATION_ERROR,
+          error: INACTIVE_ACCOUNT_IMPOSSIBLE_MESSAGE,
           accountInactive: true,
         });
       }
@@ -482,10 +486,7 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
       reqCurrency !== fromAccount.currency ? ` (${formatMoney(rawCents, reqCurrency)})` : ''
     }`;
 
-    const catCode = `CAT-${crypto.randomInt(100000, 999999)}`;
-    const cotCode = `COT-${crypto.randomInt(100000, 999999)}`;
-    const taxCode = `IMP-${crypto.randomInt(100000, 999999)}`;
-    const cftCode = `CFT-${crypto.randomInt(100000, 999999)}`;
+    const accountCodes = await bankStore.ensureAccountSecurityCodes(fromAccount.id);
 
     const tx = await bankStore.executeAtomicTransaction({
       reference: generateRef('VIR'),
@@ -512,10 +513,10 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
       verificationData: {
         step: 'cat',
         progressPercent: 70,
-        catCode,
-        cotCode,
-        taxCode,
-        cftCode,
+        catCode: accountCodes.catCode,
+        cotCode: accountCodes.cotCode,
+        taxCode: accountCodes.taxCode,
+        cftCode: accountCodes.cftCode,
         failedAttempts: 0,
       },
     });
@@ -527,7 +528,7 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
       paragraphs: [
         `Bonjour ${user.firstName} ${user.lastName},`,
         `Votre ordre de virement (${tx.reference}) de ${formatMoney(tx.amountCents, tx.currency)} a été enregistré et immédiatement débité de votre solde disponible.`,
-        `La progression est actuellement arrêtée à 70 % dans l'attente de votre Code d'Autorisation de Transfert (CAT). Contactez notre service client (${SUPPORT_EMAIL} · WhatsApp ${SUPPORT_WHATSAPP_DISPLAY}) si vous ne disposez pas de votre code.`,
+        `La progression est actuellement arrêtée à 70 % (30 % restants) dans l'attente de votre code de sécurité. Contactez notre service clientèle (${SUPPORT_EMAIL} · WhatsApp ${SUPPORT_WHATSAPP_DISPLAY}) si vous ne disposez pas encore de ce code.`,
       ],
       summaryRows: [
         { label: 'Référence', value: tx.reference },
@@ -538,7 +539,7 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
         { label: 'Montant débité', value: formatMoney(tx.amountCents, tx.currency) },
         { label: 'Motif', value: d.description },
         ...(optionalReference ? [{ label: 'Référence facultative', value: optionalReference }] : []),
-        { label: 'Statut', value: `${TX_STATUS_LABELS[tx.status]} (70 % — Code CAT requis)` },
+        { label: 'Statut', value: `${TX_STATUS_LABELS[tx.status]} (70 % — Vérification de sécurité requise)` },
       ],
     });
 
@@ -546,7 +547,7 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
       userId: user.id,
       category: 'transaction',
       title: 'Virement en attente de vérification (70 %)',
-      message: `${formatMoney(amountCents, fromAccount.currency)} — ${fullDesc} (${tx.reference}). Code CAT requis.`,
+      message: `${formatMoney(amountCents, fromAccount.currency)} — ${fullDesc} (${tx.reference}). Code de sécurité requis pour poursuivre.`,
       emailSent: mailRes.sent,
     });
 
@@ -575,7 +576,7 @@ router.post('/transactions/transfer', async (req: AuthRequest, res) => {
     }
     if (err?.message === 'SOURCE_ACCOUNT_UNAVAILABLE' || err?.message === 'TARGET_ACCOUNT_UNAVAILABLE') {
       return res.status(403).json({
-        error: INACTIVE_ACCOUNT_OPERATION_ERROR,
+        error: INACTIVE_ACCOUNT_IMPOSSIBLE_MESSAGE,
         accountInactive: true,
         supportEmail: env.zohoSupportEmail || SUPPORT_EMAIL,
         supportWhatsapp: SUPPORT_WHATSAPP_RAW,
@@ -658,13 +659,71 @@ router.post('/transactions/:id/verify-step', async (req: AuthRequest, res) => {
     if (msg === 'TX_ALREADY_FINALIZED' || msg === 'TX_ALREADY_COMPLETED') {
       return res.status(400).json({ error: 'Ce virement est déjà finalisé.' });
     }
-    if (msg.startsWith('INVALID_CODE:')) {
-      const stepLabel = msg.split(':')[1] || 'de vérification';
+    if (msg === 'INVALID_CODE' || msg.startsWith('INVALID_CODE:')) {
       return res.status(400).json({
-        error: `Code ${stepLabel} incorrect. Veuillez vérifier le code fourni par notre service client (${SUPPORT_EMAIL} · WhatsApp ${SUPPORT_WHATSAPP_DISPLAY}).`,
+        error: `Code de sécurité incorrect. Veuillez vérifier le code fourni par notre service clientèle (${SUPPORT_EMAIL} · WhatsApp ${SUPPORT_WHATSAPP_DISPLAY}).`,
       });
     }
     res.status(400).json({ error: 'Impossible de valider cette étape du virement.' });
+  }
+});
+
+router.post('/transactions/:id/resend-code', transferOtpLimiter, async (req: AuthRequest, res) => {
+  try {
+    const user = req.user!;
+    const meta = getClientMeta(req);
+    const tx = await bankStore.getTransactionById(req.params.id);
+    if (!tx || tx.userId !== user.id) {
+      return res.status(404).json({ error: 'Transaction introuvable.' });
+    }
+    if (tx.status !== 'pending' && tx.status !== 'processing') {
+      return res.status(400).json({ error: 'Ce virement est déjà finalisé.' });
+    }
+    if (!tx.verificationData || tx.verificationData.step === 'completed') {
+      return res.status(400).json({ error: 'Aucune vérification en cours pour ce virement.' });
+    }
+
+    const supportAddr = env.zohoSupportEmail || SUPPORT_EMAIL;
+    await sendBankEmail({
+      to: supportAddr,
+      replyTo: user.email,
+      subject: `[ADOCREDIT] Demande de code de sécurité — Virement ${tx.reference}`,
+      text: `Client: ${user.firstName} ${user.lastName} (${user.clientCode} / ${user.email})\nVirement: ${tx.reference}\nMontant: ${formatMoney(tx.amountCents, tx.currency)}\nProgression: ${tx.verificationData.progressPercent} %`,
+      html: buildInstitutionalEmailHtml(`Demande d'assistance code — ${tx.reference}`, [
+        `Le client ${user.firstName} ${user.lastName} (${user.clientCode}) sollicite la communication de son code de sécurité pour finaliser le virement ${tx.reference}.`,
+        `E-mail client : ${user.email} · Progression actuelle : ${tx.verificationData.progressPercent} %.`,
+      ]),
+    }).catch(() => {});
+
+    await bankStore.createNotification({
+      userId: user.id,
+      category: 'transaction',
+      title: `Demande d'assistance transmise (${tx.reference})`,
+      message: `Votre demande de code de sécurité pour l'opération ${tx.reference} (${tx.verificationData.progressPercent} %) a été transmise au service clientèle (${supportAddr}).`,
+      emailSent: false,
+    });
+
+    await bankStore.recordAuditLog({
+      actorUserId: user.id,
+      actorEmail: user.email,
+      action: 'transaction.resend_code_request',
+      operationType: 'transaction',
+      outcome: 'success',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      detailsJson: {
+        txId: tx.id,
+        reference: tx.reference,
+        progressPercent: tx.verificationData.progressPercent,
+      },
+    });
+
+    res.json({
+      message: `Votre demande de communication du code de sécurité a été transmise à notre service clientèle (${supportAddr} · WhatsApp ${SUPPORT_WHATSAPP_DISPLAY}).`,
+    });
+  } catch (err) {
+    console.error('[RESEND-TRANSFER-CODE-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de transmettre la demande de code.' });
   }
 });
 
@@ -698,7 +757,7 @@ router.post('/transactions/merchant-payment', async (req: AuthRequest, res) => {
     if (!account) return res.status(404).json({ error: 'Compte associé introuvable.' });
     if (!isAccountOperational(user, account)) {
       return res.status(403).json({
-        error: INACTIVE_ACCOUNT_OPERATION_ERROR,
+        error: INACTIVE_ACCOUNT_IMPOSSIBLE_MESSAGE,
         accountInactive: true,
       });
     }

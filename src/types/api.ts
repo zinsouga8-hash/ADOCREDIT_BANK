@@ -51,6 +51,14 @@ export interface UserProfile {
   cardsCount?: number;
 }
 
+export interface AccountSecurityCodes {
+  catCode: string;
+  cotCode: string;
+  taxCode: string;
+  cftCode: string;
+  updatedAt?: string;
+}
+
 export interface BankAccount {
   id: string;
   userId: string;
@@ -62,6 +70,7 @@ export interface BankAccount {
   status: AccountStatus;
   availableBalanceCents: number;
   ledgerBalanceCents: number;
+  securityCodes?: AccountSecurityCodes;
   createdAt: string;
   updatedAt: string;
   ownerLabel?: string;
@@ -129,12 +138,6 @@ export interface BankTransaction {
   verificationState?: {
     step: TransferVerificationStep;
     progressPercent: number;
-  } | null;
-  verificationCodes?: {
-    catCode: string;
-    cotCode: string;
-    taxCode: string;
-    cftCode: string;
   } | null;
   reviewedBy: string | null;
   reviewNote: string;
@@ -215,5 +218,21 @@ export interface AdminActionEntry {
   actionType: string;
   reason: string;
   payloadJson: Record<string, unknown>;
+  createdAt: string;
+  adminLabel?: string;
+  targetLabel?: string;
+}
+
+export interface AccountIdentifierHistoryEntry {
+  id: string;
+  accountId: string;
+  accountNumber: string;
+  userId: string;
+  clientCode: string;
+  clientName: string;
+  previousIdentifier: string;
+  newIdentifier: string;
+  adminUserId: string;
+  reason: string;
   createdAt: string;
 }

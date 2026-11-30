@@ -1,8 +1,7 @@
-import React, { useState } from 'react';
-import { Search } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { RotateCcw, Search } from 'lucide-react';
 import {
   FINANCING_STATUS_LABELS,
-  TRANSFER_VERIFICATION_STEP_CONFIG,
   TX_STATUS_LABELS,
   TX_TYPE_LABELS,
   formatMoney,
@@ -36,7 +35,7 @@ export function AdminCardsView({
         body: { action, reason: `Décision administrative : ${action}` },
       });
       await onRefresh();
-      setFeedback(`Action « ${action} » appliquée à la carte.`);
+      setFeedback(`Action « ${action} » appliquée à la carte et synchronisée.`);
     } catch (err: any) {
       setFeedback(err.message);
     }
@@ -45,13 +44,18 @@ export function AdminCardsView({
   const handleSaveLimits = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingLimitsId) return;
-    await apiRequest(`/api/admin/cards/${editingLimitsId}/limits`, {
-      method: 'PATCH',
-      body: { dailyLimit: Number(dailyLimit), monthlyLimit: Number(monthlyLimit) },
-    });
-    setEditingLimitsId(null);
-    await onRefresh();
-    setFeedback('Plafonds de carte mis à jour.');
+    setFeedback('');
+    try {
+      await apiRequest(`/api/admin/cards/${editingLimitsId}/limits`, {
+        method: 'PATCH',
+        body: { dailyLimit: Number(dailyLimit), monthlyLimit: Number(monthlyLimit) },
+      });
+      setEditingLimitsId(null);
+      await onRefresh();
+      setFeedback('Plafonds de carte mis à jour.');
+    } catch (err: any) {
+      setFeedback(err.message || 'Impossible de modifier les plafonds.');
+    }
   };
 
   return (
@@ -61,7 +65,7 @@ export function AdminCardsView({
           Gestion des cartes bancaires ({cards.length})
         </h2>
         <p className="text-sm text-[#64748B]">
-          Approuvez les demandes, bloquez ou modifiez les plafonds autorisés.
+          Approuvez, activez, bloquez, débloquez ou modifiez les plafonds autorisés.
         </p>
       </div>
 
@@ -96,14 +100,14 @@ export function AdminCardsView({
           />
           <button
             type="submit"
-            className="rounded-lg bg-[#0B1F3A] px-3 py-2 text-xs font-semibold text-white dark:bg-white dark:text-[#0B1F3A]"
+            className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
           >
             Enregistrer plafonds
           </button>
           <button
             type="button"
             onClick={() => setEditingLimitsId(null)}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-600"
+            className="rounded-lg bg-red-600 px-3 py-2 text-xs font-semibold text-white hover:bg-red-700"
           >
             Annuler
           </button>
@@ -111,7 +115,7 @@ export function AdminCardsView({
       )}
 
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0B1F3A]/40">
-        <table className="w-full text-left text-sm">
+        <table className="w-full min-w-[700px] text-left text-sm">
           <thead className="border-b border-slate-200 bg-[#F4F6F9] text-xs text-[#64748B] dark:border-slate-800 dark:bg-[#0B1F3A]">
             <tr>
               <th className="px-4 py-3 font-medium">Titulaire</th>
@@ -144,35 +148,53 @@ export function AdminCardsView({
                           <button
                             type="button"
                             onClick={() => handleDecision(c.id, 'approve')}
-                            className="rounded bg-[#0B1F3A] px-2.5 py-1 text-xs font-semibold text-white dark:bg-white dark:text-[#0B1F3A]"
+                            className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
                           >
                             Approuver
                           </button>
                           <button
                             type="button"
                             onClick={() => handleDecision(c.id, 'reject')}
-                            className="rounded border border-slate-300 px-2.5 py-1 text-xs dark:border-slate-700"
+                            className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
                           >
                             Refuser
                           </button>
                         </>
                       )}
                       {c.status === 'active' && (
-                        <button
-                          type="button"
-                          onClick={() => handleDecision(c.id, 'block')}
-                          className="rounded border border-slate-300 px-2.5 py-1 text-xs dark:border-slate-700"
-                        >
-                          Bloquer
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleDecision(c.id, 'block')}
+                            className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
+                          >
+                            Bloquer
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDecision(c.id, 'deactivate')}
+                            className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
+                          >
+                            Désactiver
+                          </button>
+                        </>
                       )}
                       {c.status === 'blocked' && (
                         <button
                           type="button"
                           onClick={() => handleDecision(c.id, 'unblock')}
-                          className="rounded bg-[#0B1F3A] px-2.5 py-1 text-xs font-semibold text-white dark:bg-white dark:text-[#0B1F3A]"
+                          className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
                         >
                           Débloquer
+                        </button>
+                      )}
+                      {c.status === 'deactivated' && (
+                        <button
+                          type="button"
+                          onClick={() => handleDecision(c.id, 'activate')}
+                          className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
+                        >
+                          Activer
                         </button>
                       )}
                       <button
@@ -182,7 +204,7 @@ export function AdminCardsView({
                           setDailyLimit(String(c.dailyLimitCents / 100));
                           setMonthlyLimit(String(c.monthlyLimitCents / 100));
                         }}
-                        className="rounded border border-slate-300 px-2.5 py-1 text-xs dark:border-slate-700"
+                        className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
                       >
                         Plafonds
                       </button>
@@ -209,28 +231,70 @@ export function AdminTransactionsView({
 }) {
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [clientFilter, setClientFilter] = useState('all');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [minAmount, setMinAmount] = useState('');
+  const [maxAmount, setMaxAmount] = useState('');
   const [feedback, setFeedback] = useState('');
 
+  const clientOptions = useMemo(() => {
+    const labels = new Set<string>();
+    transactions.forEach((t) => {
+      if (t.ownerLabel) labels.add(t.ownerLabel);
+    });
+    return Array.from(labels).sort((a, b) => a.localeCompare(b, 'fr'));
+  }, [transactions]);
+
   const filtered = transactions.filter((t) => {
-    const q = query.toLowerCase();
+    const q = query.trim().toLowerCase();
     const matchText =
       !q ||
       t.reference.toLowerCase().includes(q) ||
       (t.ownerLabel || '').toLowerCase().includes(q) ||
-      t.description.toLowerCase().includes(q);
+      t.description.toLowerCase().includes(q) ||
+      (t.beneficiaryFullName || '').toLowerCase().includes(q) ||
+      (t.iban || '').toLowerCase().includes(q);
     const matchStatus = statusFilter === 'all' || t.status === statusFilter;
-    return matchText && matchStatus;
+    const matchClient = clientFilter === 'all' || (t.ownerLabel || '') === clientFilter;
+
+    const txDay = t.createdAt.slice(0, 10);
+    const matchDateFrom = !dateFrom || txDay >= dateFrom;
+    const matchDateTo = !dateTo || txDay <= dateTo;
+
+    const amountMajor = t.amountCents / 100;
+    const parsedMin = minAmount.trim() !== '' ? Number(minAmount) : null;
+    const parsedMax = maxAmount.trim() !== '' ? Number(maxAmount) : null;
+    const matchMin = parsedMin === null || (!Number.isNaN(parsedMin) && amountMajor >= parsedMin);
+    const matchMax = parsedMax === null || (!Number.isNaN(parsedMax) && amountMajor <= parsedMax);
+
+    return matchText && matchStatus && matchClient && matchDateFrom && matchDateTo && matchMin && matchMax;
   });
 
-  const handleDecision = async (id: string, decision: 'approve' | 'reject') => {
+  const resetFilters = () => {
+    setQuery('');
+    setStatusFilter('all');
+    setClientFilter('all');
+    setDateFrom('');
+    setDateTo('');
+    setMinAmount('');
+    setMaxAmount('');
+  };
+
+  const handleDecision = async (id: string, decision: 'approve' | 'reject' | 'cancel') => {
     setFeedback('');
     try {
+      const noteMap = {
+        approve: 'Opération approuvée par l’administration',
+        reject: 'Opération refusée par l’administration',
+        cancel: 'Opération annulée par l’administration',
+      };
       await apiRequest(`/api/admin/transactions/${id}/decision`, {
         method: 'POST',
-        body: { decision, note: `Décision ${decision} par l’administration` },
+        body: { decision, note: noteMap[decision] },
       });
       await onRefresh();
-      setFeedback('Décision sur la transaction appliquée.');
+      setFeedback(`Décision « ${decision} » appliquée à la transaction et synchronisée.`);
     } catch (err: any) {
       setFeedback(err.message);
     }
@@ -254,10 +318,10 @@ export function AdminTransactionsView({
     <div className="space-y-6">
       <div>
         <h2 className="font-display text-2xl font-bold text-[#0B1F3A] dark:text-white">
-          Supervision des transactions ({transactions.length})
+          Supervision des transactions ({filtered.length} / {transactions.length})
         </h2>
         <p className="text-sm text-[#64748B]">
-          Validez les opérations en attente ou émettez des écritures de régularisation traçables.
+          Filtrez par statut, client, date ou montant ; approuvez, refusez, annulez ou régularisez les opérations.
         </p>
       </div>
 
@@ -267,138 +331,213 @@ export function AdminTransactionsView({
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div className="relative sm:col-span-2">
-          <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-[#64748B]" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Référence, client ou libellé..."
-            className="w-full rounded-lg border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
-          />
+      <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="relative lg:col-span-2">
+            <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-[#64748B]" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Référence, bénéficiaire, IBAN, libellé..."
+              className="w-full rounded-lg border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+            />
+          </div>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+          >
+            <option value="all">Tous les statuts</option>
+            {Object.entries(TX_STATUS_LABELS).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+          <select
+            value={clientFilter}
+            onChange={(e) => setClientFilter(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+          >
+            <option value="all">Tous les clients</option>
+            {clientOptions.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
         </div>
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
-        >
-          <option value="all">Tous les statuts</option>
-          {Object.entries(TX_STATUS_LABELS).map(([k, v]) => (
-            <option key={k} value={k}>
-              {v}
-            </option>
-          ))}
-        </select>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-[#64748B]">Date min.</label>
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-[#0B1F3A]"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-[#64748B]">Date max.</label>
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-[#0B1F3A]"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-[#64748B]">Montant min.</label>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              placeholder="0.00"
+              value={minAmount}
+              onChange={(e) => setMinAmount(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono-tabular text-xs dark:border-slate-700 dark:bg-[#0B1F3A]"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-[#64748B]">Montant max.</label>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              placeholder="Illimité"
+              value={maxAmount}
+              onChange={(e) => setMaxAmount(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono-tabular text-xs dark:border-slate-700 dark:bg-[#0B1F3A]"
+            />
+          </div>
+          <div className="flex items-end">
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Réinitialiser</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0B1F3A]/40">
-        <table className="w-full text-left text-sm">
+        <table className="w-full min-w-[780px] text-left text-sm">
           <thead className="border-b border-slate-200 bg-[#F4F6F9] text-xs text-[#64748B] dark:border-slate-800 dark:bg-[#0B1F3A]">
             <tr>
               <th className="px-4 py-3 font-medium">Référence</th>
               <th className="px-4 py-3 font-medium">Client</th>
-              <th className="px-4 py-3 font-medium">Opération</th>
+              <th className="px-4 py-3 font-medium">Opération &amp; Détails</th>
               <th className="px-4 py-3 font-medium">Statut</th>
               <th className="px-4 py-3 text-right font-medium">Montant</th>
               <th className="px-4 py-3 text-right font-medium">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {filtered.map((t) => (
-              <tr key={t.id}>
-                <td className="px-4 py-3 font-mono-tabular text-xs font-semibold">{t.reference}</td>
-                <td className="px-4 py-3 text-xs">{t.ownerLabel}</td>
-                <td className="px-4 py-3">
-                  <div className="text-xs font-semibold">{TX_TYPE_LABELS[t.operationType]}</div>
-                  <div className="text-xs text-[#64748B]">{t.description}</div>
-                  {(t.beneficiaryFullName || t.bankName || t.iban || t.bicSwift) && (
-                    <div className="mt-1 space-y-0.5 text-[11px] text-[#64748B] dark:text-slate-300">
-                      {t.beneficiaryFullName && (
-                        <div>
-                          {t.beneficiaryFullName}
-                          {t.bankName ? ` · ${t.bankName}` : ''}
-                          {t.bankCountry ? ` (${t.bankCountry})` : ''}
-                        </div>
-                      )}
-                      {(t.iban || t.bicSwift) && (
-                        <div className="font-mono-tabular">
-                          {t.iban ? `IBAN ${t.iban}` : ''}
-                          {t.iban && t.bicSwift ? ' · ' : ''}
-                          {t.bicSwift ? `BIC ${t.bicSwift}` : ''}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                  {t.verificationCodes && (
-                    <div className="mt-2 rounded border border-slate-200 bg-[#F4F6F9] p-2 text-[11px] dark:border-slate-700 dark:bg-[#142D4E]">
-                      <div className="font-semibold text-[#0B1F3A] dark:text-white">
-                        Codes de vérification transfert ({t.verificationState?.progressPercent ?? 70} %) :
-                      </div>
-                      <div
-                        data-no-translate="true"
-                        className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 font-mono-tabular text-[#0B1F3A] dark:text-slate-100"
-                      >
-                        <span>CAT : {t.verificationCodes.catCode}</span>
-                        <span>COT : {t.verificationCodes.cotCode}</span>
-                        <span>IMPÔT : {t.verificationCodes.taxCode}</span>
-                        <span>CFT : {t.verificationCodes.cftCode}</span>
-                      </div>
-                    </div>
-                  )}
-                </td>
-                <td className="px-4 py-3">
-                  <StatusText status={t.status} />
-                  {t.verificationState && t.status !== 'completed' && (
-                    <div className="mt-0.5 font-mono-tabular text-[11px] font-semibold text-[#0B1F3A] dark:text-slate-200">
-                      Progression : {t.verificationState.progressPercent} % ·{' '}
-                      {t.verificationState.step !== 'completed'
-                        ? `Attente ${TRANSFER_VERIFICATION_STEP_CONFIG[t.verificationState.step].shortName}`
-                        : 'Finalisé'}
-                    </div>
-                  )}
-                  {t.pendingReason && (
-                    <div className="mt-0.5 text-[11px] text-[#64748B]">{t.pendingReason}</div>
-                  )}
-                </td>
-                <td className="px-4 py-3 text-right font-mono-tabular font-semibold">
-                  {formatMoney(t.amountCents, t.currency)}
-                </td>
-                <td className="px-4 py-3 text-right">
-                  {canWrite && (
-                    <div className="inline-flex gap-1.5">
-                      {(t.status === 'pending' || t.status === 'processing') && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleDecision(t.id, 'approve')}
-                            className="rounded bg-[#0B1F3A] px-2.5 py-1 text-xs font-semibold text-white dark:bg-white dark:text-[#0B1F3A]"
-                          >
-                            Approuver
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDecision(t.id, 'reject')}
-                            className="rounded border border-slate-300 px-2.5 py-1 text-xs dark:border-slate-700"
-                          >
-                            Refuser
-                          </button>
-                        </>
-                      )}
-                      {t.status === 'completed' && !t.reversedByTxId && t.operationType !== 'regularization' && (
-                        <button
-                          type="button"
-                          onClick={() => handleRegularize(t.id)}
-                          className="rounded border border-slate-300 px-2.5 py-1 text-xs dark:border-slate-700"
-                        >
-                          Régulariser
-                        </button>
-                      )}
-                    </div>
-                  )}
+            {filtered.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="px-4 py-8 text-center text-xs text-[#64748B]">
+                  Aucune transaction ne correspond aux critères sélectionnés.
                 </td>
               </tr>
-            ))}
+            ) : (
+              filtered.map((t) => (
+                <tr key={t.id}>
+                  <td className="px-4 py-3">
+                    <div className="font-mono-tabular text-xs font-semibold">{t.reference}</div>
+                    <div className="text-[11px] text-[#64748B]">
+                      {new Date(t.createdAt).toLocaleString('fr-FR')}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 text-xs font-medium">{t.ownerLabel}</td>
+                  <td className="px-4 py-3">
+                    <div className="text-xs font-semibold">{TX_TYPE_LABELS[t.operationType]}</div>
+                    <div className="text-xs text-[#64748B]">{t.description}</div>
+                    {(t.beneficiaryFullName || t.bankName || t.iban || t.bicSwift) && (
+                      <div className="mt-1 space-y-0.5 text-[11px] text-[#64748B] dark:text-slate-300">
+                        {t.beneficiaryFullName && (
+                          <div>
+                            {t.beneficiaryFullName}
+                            {t.bankName ? ` · ${t.bankName}` : ''}
+                            {t.bankCountry ? ` (${t.bankCountry})` : ''}
+                          </div>
+                        )}
+                        {(t.iban || t.bicSwift) && (
+                          <div className="font-mono-tabular">
+                            {t.iban ? `IBAN ${t.iban}` : ''}
+                            {t.iban && t.bicSwift ? ' · ' : ''}
+                            {t.bicSwift ? `BIC ${t.bicSwift}` : ''}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {t.reviewNote && (
+                      <div className="mt-1 text-[11px] text-[#64748B]">Note : {t.reviewNote}</div>
+                    )}
+                  </td>
+                  <td className="px-4 py-3">
+                    <StatusText status={t.status} />
+                    {t.verificationState && t.status !== 'completed' && (
+                      <div className="mt-1 font-mono-tabular text-[11px] font-semibold text-[#0B1F3A] dark:text-slate-200">
+                        Progression : {t.verificationState.progressPercent} %
+                      </div>
+                    )}
+                    {t.pendingReason && (
+                      <div className="mt-0.5 text-[11px] text-[#64748B]">{t.pendingReason}</div>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-right font-mono-tabular font-semibold">
+                    {formatMoney(t.amountCents, t.currency)}
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    {canWrite && (
+                      <div className="inline-flex flex-wrap justify-end gap-1.5">
+                        {(t.status === 'pending' || t.status === 'processing') && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleDecision(t.id, 'approve')}
+                              className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
+                            >
+                              Approuver
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDecision(t.id, 'reject')}
+                              className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
+                            >
+                              Refuser
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDecision(t.id, 'cancel')}
+                              className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
+                            >
+                              Annuler
+                            </button>
+                          </>
+                        )}
+                        {t.status === 'completed' &&
+                          !t.reversedByTxId &&
+                          t.operationType !== 'regularization' && (
+                            <button
+                              type="button"
+                              onClick={() => handleRegularize(t.id)}
+                              className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
+                            >
+                              Régulariser
+                            </button>
+                          )}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))
+            )}
           </tbody>
         </table>
       </div>
@@ -510,13 +649,13 @@ export function AdminFinancingView({
                         placeholder="Commentaire administratif..."
                         value={comments[f.id] ?? f.adminComment}
                         onChange={(e) => setComments((prev) => ({ ...prev, [f.id]: e.target.value }))}
-                        className="min-w-[240px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-[#0B1F3A]"
+                        className="min-w-[200px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-[#0B1F3A]"
                       />
                       {f.status !== 'under_review' && (
                         <button
                           type="button"
                           onClick={() => handleDecision(f.id, 'under_review')}
-                          className="rounded border border-slate-300 px-3 py-1.5 text-xs font-medium dark:border-slate-700"
+                          className="rounded border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
                         >
                           Mettre à l’examen
                         </button>
@@ -524,14 +663,14 @@ export function AdminFinancingView({
                       <button
                         type="button"
                         onClick={() => handleDecision(f.id, 'approved', true)}
-                        className="rounded bg-[#0B1F3A] px-3 py-1.5 text-xs font-semibold text-white dark:bg-white dark:text-[#0B1F3A]"
+                        className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
                       >
-                        Approuver & Verser
+                        Approuver &amp; Verser
                       </button>
                       <button
                         type="button"
                         onClick={() => handleDecision(f.id, 'rejected')}
-                        className="rounded border border-slate-300 px-3 py-1.5 text-xs font-medium dark:border-slate-700"
+                        className="rounded bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
                       >
                         Refuser
                       </button>

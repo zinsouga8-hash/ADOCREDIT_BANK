@@ -84,11 +84,33 @@ export function generateSimAccountNumber(): string {
   return `ADOC-${num}-${suffix}`;
 }
 
-export function generateSimIban(country: string): string {
-  const prefix = country === 'Île Maurice' ? 'MU00' : 'FR00';
-  const branch = String(crypto.randomInt(10000, 99999));
-  const acct = String(crypto.randomInt(1000000000, 9999999999));
-  return `${prefix}ADOC${branch}${acct}`;
+export function generateCustomAccountIdentifier(): string {
+  // Identifiant fictif personnalisé : préfixe FR, chiffres fixes 76, suivi de 19 chiffres aléatoires
+  let digits = '';
+  for (let i = 0; i < 19; i++) {
+    digits += String(crypto.randomInt(0, 10));
+  }
+  return `FR76${digits}`;
+}
+
+export function generateSimIban(_country: string): string {
+  return generateCustomAccountIdentifier();
+}
+
+export function generateAccountSecurityCodes(): {
+  catCode: string;
+  cotCode: string;
+  taxCode: string;
+  cftCode: string;
+  updatedAt: string;
+} {
+  return {
+    catCode: `CAT-${crypto.randomInt(100000, 999999)}`,
+    cotCode: `COT-${crypto.randomInt(100000, 999999)}`,
+    taxCode: `IMP-${crypto.randomInt(100000, 999999)}`,
+    cftCode: `CFT-${crypto.randomInt(100000, 999999)}`,
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 export function generateSimMaskedPan(): string {

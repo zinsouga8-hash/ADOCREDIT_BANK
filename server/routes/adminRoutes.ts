@@ -7,6 +7,8 @@ import {
   KYC_ALLOWED_MIME_TYPES,
   TX_STATUS_LABELS,
   formatMoney,
+  isValidCustomAccountIdentifier,
+  normalizeCustomAccountIdentifier,
 } from '../../src/shared/banking.ts';
 import { env } from '../config/env.ts';
 import { bankStore } from '../db/store.ts';
@@ -22,11 +24,11 @@ import { ensureEnvSuperAdmin } from '../services/adminInit.ts';
 import { sendInstitutionalNotification } from '../services/emailService.ts';
 import {
   generateCsrfToken,
+  generateCustomAccountIdentifier,
   generateRef,
   generateSessionToken,
   generateSimAccountNumber,
   generateSimExpiry,
-  generateSimIban,
   generateSimMaskedPan,
   hashPassword,
   hashToken,
@@ -468,20 +470,41 @@ router.get('/clients/:id', requirePermission('clients:read'), async (req, res) =
   const client = await bankStore.getUserById(req.params.id);
   if (!client) return res.status(404).json({ error: 'Client introuvable.' });
 
-  const [accounts, cards, transactions, financing, sessions] = await Promise.all([
+  const [rawAccounts, cards, transactions, financing, sessions, adminActions] = await Promise.all([
     bankStore.listUserAccounts(client.id),
     bankStore.listUserCards(client.id),
     bankStore.listUserTransactions(client.id),
     bankStore.listUserFinancing(client.id),
     bankStore.listUserSessions(client.id),
+    bankStore.listAdminActions(),
   ]);
+
+  const accounts = await Promise.all(
+    rawAccounts.map(async (acc) => ({
+      ...acc,
+      securityCodes: acc.securityCodes || (await bankStore.ensureAccountSecurityCodes(acc.id)),
+    }))
+  );
+
+  const identifierHistory = adminActions.filter(
+    (a) => a.actionType === 'account.identifier_update' && a.targetUserId === client.id
+  );
 
   res.json({
     client: sanitizeUser(client),
     accounts,
     cards,
-    transactions,
+    transactions: transactions.map(({ verificationData, ...rest }) => ({
+      ...rest,
+      verificationState: verificationData
+        ? {
+            step: verificationData.step,
+            progressPercent: verificationData.progressPercent,
+          }
+        : null,
+    })),
     financing,
+    identifierHistory,
     sessions: sessions.map((s) => ({
       id: s.id,
       ipAddress: s.ipAddress,
@@ -562,7 +585,7 @@ router.post('/clients', requirePermission('clients:write'), async (req: AuthRequ
     await bankStore.createAccount({
       userId: client.id,
       accountNumber: generateSimAccountNumber(),
-      ibanSim: generateSimIban(client.country),
+      ibanSim: generateCustomAccountIdentifier(),
       accountType: 'checking',
       currency: client.preferredCurrency,
       label: `Compte courant principal (${client.preferredCurrency})`,
@@ -590,77 +613,88 @@ router.post('/clients', requirePermission('clients:write'), async (req: AuthRequ
 const adminUpdateClientSchema = z.object({
   firstName: z.string().trim().min(2).max(80).optional(),
   lastName: z.string().trim().min(2).max(80).optional(),
+  email: z.string().trim().email('Adresse e-mail invalide').max(200).optional(),
   phone: z.string().trim().min(6).max(35).optional(),
   country: z.string().trim().min(2).max(80).optional(),
   address: z.string().trim().min(4).max(240).optional(),
+  preferredCurrency: z.enum(['MUR', 'EUR', 'USD', 'GBP', 'CHF']).optional(),
   status: z.enum(['pending_approval', 'inactive', 'active', 'rejected', 'suspended', 'disabled']).optional(),
   reason: z.string().trim().max(240).default('Mise à jour administrative'),
 });
 
 router.patch('/clients/:id', requirePermission('clients:write'), async (req: AuthRequest, res) => {
-  const parsed = adminUpdateClientSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: 'Données invalides.' });
-  const { reason, ...patch } = parsed.data;
-  const target = await bankStore.getUserById(req.params.id);
-  if (!target) return res.status(404).json({ error: 'Client introuvable.' });
+  try {
+    const parsed = adminUpdateClientSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Données invalides.' });
+    }
+    const { reason, ...patch } = parsed.data;
+    const target = await bankStore.getUserById(req.params.id);
+    if (!target) return res.status(404).json({ error: 'Client introuvable.' });
 
-  const updated = await bankStore.updateUser(target.id, patch);
-  if (patch.status && (patch.status === 'suspended' || patch.status === 'disabled' || patch.status === 'rejected')) {
-    await bankStore.revokeOtherSessions(target.id, '');
-  }
-  if (patch.status === 'active') {
-    const userAccounts = await bankStore.listUserAccounts(target.id);
-    for (const acc of userAccounts) {
-      if (acc.status === 'pending_approval' || acc.status === 'inactive') {
-        await bankStore.updateAccount(acc.id, { status: 'active' });
+    const updated = await bankStore.updateUser(target.id, patch);
+    if (patch.status && (patch.status === 'suspended' || patch.status === 'disabled' || patch.status === 'rejected')) {
+      await bankStore.revokeOtherSessions(target.id, '');
+    }
+    if (patch.status === 'active') {
+      const userAccounts = await bankStore.listUserAccounts(target.id);
+      for (const acc of userAccounts) {
+        if (acc.status === 'pending_approval' || acc.status === 'inactive') {
+          await bankStore.updateAccount(acc.id, { status: 'active' });
+        }
       }
     }
-  }
 
-  let emailSent = false;
-  if (patch.status && patch.status !== target.status) {
-    const mailRes = await sendInstitutionalNotification({
-      to: target.email,
-      subject:
-        patch.status === 'active'
-          ? 'ADOCREDIT BANK — Votre espace client est activé'
-          : 'ADOCREDIT BANK — Mise à jour du statut de votre espace client',
-      title:
-        patch.status === 'active'
-          ? 'Compte client activé'
-          : 'Mise à jour administrative de votre compte',
-      paragraphs: [
-        `Bonjour ${target.firstName} ${target.lastName},`,
-        patch.status === 'active'
-          ? 'Votre espace client ADOCREDIT BANK est désormais actif. Vous pouvez effectuer vos opérations bancaires normalement.'
-          : `Le statut de votre espace client a été mis à jour (${patch.status}). Motif : ${reason}.`,
-      ],
-      summaryRows: [
-        { label: 'Identifiant client', value: target.clientCode },
-        { label: 'Nouveau statut', value: patch.status },
-        { label: 'Motif', value: reason },
-      ],
+    let emailSent = false;
+    if (patch.status && patch.status !== target.status) {
+      const mailRes = await sendInstitutionalNotification({
+        to: updated!.email,
+        subject:
+          patch.status === 'active'
+            ? 'ADOCREDIT BANK — Votre espace client est activé'
+            : 'ADOCREDIT BANK — Mise à jour du statut de votre espace client',
+        title:
+          patch.status === 'active'
+            ? 'Compte client activé'
+            : 'Mise à jour administrative de votre compte',
+        paragraphs: [
+          `Bonjour ${updated!.firstName} ${updated!.lastName},`,
+          patch.status === 'active'
+            ? 'Votre espace client ADOCREDIT BANK est désormais actif. Vous pouvez effectuer vos opérations bancaires normalement.'
+            : `Le statut de votre espace client a été mis à jour (${patch.status}). Motif : ${reason}.`,
+        ],
+        summaryRows: [
+          { label: 'Identifiant client', value: updated!.clientCode },
+          { label: 'Nouveau statut', value: patch.status },
+          { label: 'Motif', value: reason },
+        ],
+      });
+      emailSent = mailRes.sent;
+    }
+
+    await bankStore.createNotification({
+      userId: target.id,
+      category: 'admin',
+      title: 'Mise à jour administrative de votre profil',
+      message: `Une action administrative a été appliquée : ${reason}.`,
+      emailSent,
     });
-    emailSent = mailRes.sent;
+
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: target.id,
+      actionType: 'client.update',
+      reason,
+      payloadJson: patch,
+    });
+
+    res.json({ client: sanitizeUser(updated!) });
+  } catch (err: any) {
+    if (err?.message === 'EMAIL_EXISTS') {
+      return res.status(409).json({ error: 'Cette adresse e-mail est déjà attribuée à un autre compte.' });
+    }
+    res.status(500).json({ error: 'Impossible de mettre à jour le profil client.' });
   }
-
-  await bankStore.createNotification({
-    userId: target.id,
-    category: 'admin',
-    title: 'Mise à jour administrative de votre profil',
-    message: `Une action administrative a été appliquée : ${reason}.`,
-    emailSent,
-  });
-
-  await bankStore.recordAdminAction({
-    adminUserId: req.user!.id,
-    targetUserId: target.id,
-    actionType: 'client.update',
-    reason,
-    payloadJson: patch,
-  });
-
-  res.json({ client: sanitizeUser(updated!) });
 });
 
 // -----------------------------------------------------------------------------
@@ -675,6 +709,22 @@ router.get('/accounts', requirePermission('accounts:read'), async (_req, res) =>
       ownerLabel: userMap.get(a.userId) || 'Client inconnu',
     })),
   });
+});
+
+router.get('/accounts/identifier-history', requirePermission('accounts:read'), async (_req, res) => {
+  const [adminActions, users] = await Promise.all([
+    bankStore.listAdminActions(),
+    bankStore.listUsers(),
+  ]);
+  const userMap = new Map(users.map((u) => [u.id, `${u.firstName} ${u.lastName} (${u.clientCode})`]));
+  const history = adminActions
+    .filter((a) => a.actionType === 'account.identifier_update')
+    .map((a) => ({
+      ...a,
+      adminLabel: userMap.get(a.adminUserId) || 'Administrateur',
+      targetLabel: a.targetUserId ? userMap.get(a.targetUserId) || 'Client' : 'Client',
+    }));
+  res.json({ history });
 });
 
 router.post('/accounts', requirePermission('accounts:write'), async (req: AuthRequest, res) => {
@@ -692,7 +742,7 @@ router.post('/accounts', requirePermission('accounts:write'), async (req: AuthRe
   const account = await bankStore.createAccount({
     userId: client.id,
     accountNumber: generateSimAccountNumber(),
-    ibanSim: generateSimIban(client.country),
+    ibanSim: generateCustomAccountIdentifier(),
     accountType: parsed.data.accountType,
     currency: parsed.data.currency as CurrencyCode,
     label: parsed.data.label,
@@ -708,6 +758,145 @@ router.post('/accounts', requirePermission('accounts:write'), async (req: AuthRe
   });
 
   res.status(201).json({ account });
+});
+
+router.post('/accounts/:id/identifier', requirePermission('accounts:write'), async (req: AuthRequest, res) => {
+  try {
+    const schema = z.object({
+      identifier: z.string().trim().min(20).max(32),
+      reason: z.string().trim().min(3).max(240).default('Modification administrative de l’identifiant de compte'),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Format requis : FR76 suivi exactement de 19 chiffres.' });
+    }
+    const cleanId = normalizeCustomAccountIdentifier(parsed.data.identifier);
+    if (!isValidCustomAccountIdentifier(cleanId)) {
+      return res.status(400).json({
+        error: 'Identifiant invalide. Il doit commencer par FR76 suivi exactement de 19 chiffres.',
+      });
+    }
+
+    const { account, previousIdentifier } = await bankStore.updateAccountIdentifier(
+      req.params.id,
+      cleanId
+    );
+
+    const owner = await bankStore.getUserById(account.userId);
+    let emailSent = false;
+    if (owner) {
+      const mailRes = await sendInstitutionalNotification({
+        to: owner.email,
+        subject: `ADOCREDIT BANK — Mise à jour de votre identifiant de compte (${account.accountNumber})`,
+        title: 'Identifiant de compte mis à jour',
+        paragraphs: [
+          `Bonjour ${owner.firstName} ${owner.lastName},`,
+          `L'identifiant personnalisé de votre compte ${account.label} (${account.accountNumber}) a été modifié par notre service administratif.`,
+        ],
+        summaryRows: [
+          { label: 'Compte', value: `${account.label} (${account.accountNumber})` },
+          { label: 'Ancien identifiant', value: previousIdentifier },
+          { label: 'Nouvel identifiant', value: account.ibanSim },
+          { label: 'Motif', value: parsed.data.reason },
+        ],
+      });
+      emailSent = mailRes.sent;
+      await bankStore.createNotification({
+        userId: owner.id,
+        category: 'account',
+        title: `Identifiant du compte ${account.accountNumber} modifié`,
+        message: `Nouvel identifiant personnalisé : ${account.ibanSim} (motif : ${parsed.data.reason}).`,
+        emailSent,
+      });
+    }
+
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: account.userId,
+      actionType: 'account.identifier_update',
+      reason: parsed.data.reason,
+      payloadJson: {
+        accountId: account.id,
+        accountNumber: account.accountNumber,
+        previousIdentifier,
+        newIdentifier: account.ibanSim,
+      },
+    });
+
+    const meta = getClientMeta(req);
+    await bankStore.recordAuditLog({
+      actorUserId: req.user!.id,
+      actorEmail: req.user!.email,
+      action: 'admin.account_identifier_update',
+      operationType: 'admin',
+      outcome: 'success',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      detailsJson: {
+        accountId: account.id,
+        previousIdentifier,
+        newIdentifier: account.ibanSim,
+      },
+    });
+
+    res.json({
+      account,
+      previousIdentifier,
+      message: 'Identifiant de compte mis à jour et synchronisé avec succès.',
+    });
+  } catch (err: any) {
+    if (err?.message === 'ACCOUNT_NOT_FOUND') {
+      return res.status(404).json({ error: 'Compte introuvable.' });
+    }
+    if (err?.message === 'INVALID_IDENTIFIER_FORMAT') {
+      return res.status(400).json({
+        error: 'Format invalide : saisissez FR76 suivi de 19 chiffres.',
+      });
+    }
+    if (err?.message === 'IDENTIFIER_EXISTS') {
+      return res.status(409).json({
+        error: 'Cet identifiant est déjà attribué à un autre compte. Veuillez en saisir un autre.',
+      });
+    }
+    res.status(500).json({ error: 'Impossible de mettre à jour l’identifiant du compte.' });
+  }
+});
+
+router.post('/accounts/:id/regenerate-codes', requirePermission('accounts:write'), async (req: AuthRequest, res) => {
+  try {
+    const { account, securityCodes } = await bankStore.regenerateAccountSecurityCodes(req.params.id);
+
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: account.userId,
+      actionType: 'account.security_codes_regenerate',
+      reason: 'Régénération administrative des codes de sécurité (CAT, COT, IMPÔT, CFT)',
+      payloadJson: { accountId: account.id, accountNumber: account.accountNumber },
+    });
+
+    const meta = getClientMeta(req);
+    await bankStore.recordAuditLog({
+      actorUserId: req.user!.id,
+      actorEmail: req.user!.email,
+      action: 'admin.account_codes_regenerate',
+      operationType: 'admin',
+      outcome: 'success',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      detailsJson: { accountId: account.id, accountNumber: account.accountNumber },
+    });
+
+    res.json({
+      account,
+      securityCodes,
+      message: 'Nouveaux codes de sécurité générés et synchronisés avec les opérations en cours.',
+    });
+  } catch (err: any) {
+    if (err?.message === 'ACCOUNT_NOT_FOUND') {
+      return res.status(404).json({ error: 'Compte introuvable.' });
+    }
+    res.status(500).json({ error: 'Impossible de régénérer les codes de sécurité.' });
+  }
 });
 
 router.patch('/accounts/:id', requirePermission('accounts:write'), async (req: AuthRequest, res) => {
@@ -950,14 +1139,6 @@ router.get('/transactions', requirePermission('transactions:read'), async (_req,
               progressPercent: verificationData.progressPercent,
             }
           : null,
-        verificationCodes: verificationData
-          ? {
-              catCode: verificationData.catCode,
-              cotCode: verificationData.cotCode,
-              taxCode: verificationData.taxCode,
-              cftCode: verificationData.cftCode,
-            }
-          : null,
       };
     }),
   });
@@ -981,6 +1162,13 @@ router.post('/transactions/:id/decision', requirePermission('transactions:write'
 
     const owner = await bankStore.getUserById(tx.userId);
     let emailSent = false;
+    const actionWord =
+      parsed.data.decision === 'approve'
+        ? 'approuvée'
+        : parsed.data.decision === 'reject'
+        ? 'refusée'
+        : 'annulée';
+
     if (owner) {
       const mailRes = await sendInstitutionalNotification({
         to: owner.email,
@@ -988,12 +1176,12 @@ router.post('/transactions/:id/decision', requirePermission('transactions:write'
         title:
           parsed.data.decision === 'approve'
             ? `Opération ${tx.reference} validée et terminée`
-            : `Opération ${tx.reference} refusée ou annulée`,
+            : `Opération ${tx.reference} ${actionWord}`,
         paragraphs: [
           `Bonjour ${owner.firstName} ${owner.lastName},`,
           parsed.data.decision === 'approve'
             ? 'Votre opération bancaire en attente a été examinée, validée et exécutée.'
-            : `Votre opération en attente n'a pas été exécutée (${TX_STATUS_LABELS[tx.status]}).`,
+            : `Votre opération en attente a été ${actionWord} (${TX_STATUS_LABELS[tx.status]}). Le montant débité a été recrédité sur votre solde disponible.`,
         ],
         summaryRows: [
           { label: 'Référence', value: tx.reference },
@@ -1011,10 +1199,7 @@ router.post('/transactions/:id/decision', requirePermission('transactions:write'
     await bankStore.createNotification({
       userId: tx.userId,
       category: 'transaction',
-      title:
-        parsed.data.decision === 'approve'
-          ? `Opération ${tx.reference} approuvée`
-          : `Opération ${tx.reference} refusée/annulée`,
+      title: `Opération ${tx.reference} ${actionWord}`,
       message: `${formatMoney(tx.amountCents, tx.currency)} — ${parsed.data.note}`,
       emailSent,
     });

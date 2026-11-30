@@ -20,11 +20,11 @@ import {
 } from '../services/emailService.ts';
 import {
   generateCsrfToken,
+  generateCustomAccountIdentifier,
   generateNumericOtp,
   generateRef,
   generateSessionToken,
   generateSimAccountNumber,
-  generateSimIban,
   hashPassword,
   hashToken,
   signEmailVerificationToken,
@@ -415,7 +415,7 @@ router.post('/register/complete', verifyCsrfHeader, authLimiter, async (req, res
     const account = await bankStore.createAccount({
       userId: user.id,
       accountNumber: generateSimAccountNumber(),
-      ibanSim: generateSimIban(user.country),
+      ibanSim: generateCustomAccountIdentifier(),
       accountType: 'checking',
       currency,
       label: `Compte courant principal (${currency})`,
@@ -437,7 +437,7 @@ router.post('/register/complete', verifyCsrfHeader, authLimiter, async (req, res
         { label: 'Titulaire', value: `${user.firstName} ${user.lastName}` },
         { label: 'Compte attribué', value: `${account.accountNumber} (${account.currency})` },
         { label: 'Solde initial', value: `0,00 ${account.currency}` },
-        { label: 'IBAN', value: account.ibanSim },
+        { label: 'Identifiant de compte (fictif)', value: account.ibanSim },
         { label: "Pièce d'identité", value: KYC_ID_DOCUMENT_LABELS[data.idDocumentType] },
         { label: 'Statut du dossier', value: "En attente d'approbation" },
       ],

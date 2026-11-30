@@ -5,6 +5,7 @@ import { Pool, PoolClient } from 'pg';
 import { env, isPostgresConfigured } from '../config/env.ts';
 import { runPostgresMigrations } from './migrate.ts';
 import type {
+  AccountSecurityCodes,
   DbAccount,
   DbAdminAction,
   DbAuditLog,
@@ -30,7 +31,13 @@ import {
   TRANSFER_VERIFICATION_STEP_CONFIG,
   TransferStage,
   convertCents,
+  isValidCustomAccountIdentifier,
+  normalizeCustomAccountIdentifier,
 } from '../../src/shared/banking.ts';
+import {
+  generateAccountSecurityCodes,
+  generateCustomAccountIdentifier,
+} from '../utils/crypto.ts';
 
 interface LocalDbState {
   users: DbUser[];
@@ -838,6 +845,21 @@ class BankStore {
   // ---------------------------------------------------------------------------
   // ACCOUNTS
   // ---------------------------------------------------------------------------
+  private parseSecurityCodes(raw: unknown): AccountSecurityCodes | undefined {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const obj = raw as Record<string, unknown>;
+    if (obj.catCode && obj.cotCode && obj.taxCode && obj.cftCode) {
+      return {
+        catCode: String(obj.catCode),
+        cotCode: String(obj.cotCode),
+        taxCode: String(obj.taxCode),
+        cftCode: String(obj.cftCode),
+        updatedAt: obj.updatedAt ? String(obj.updatedAt) : undefined,
+      };
+    }
+    return undefined;
+  }
+
   private mapPgAccount(r: any): DbAccount {
     return {
       id: r.id,
@@ -850,6 +872,7 @@ class BankStore {
       status: r.status,
       availableBalanceCents: Number(r.available_balance_cents || 0),
       ledgerBalanceCents: Number(r.ledger_balance_cents || 0),
+      securityCodes: this.parseSecurityCodes(r.security_codes_json),
       createdAt: new Date(r.created_at).toISOString(),
       updatedAt: new Date(r.updated_at).toISOString(),
     };
@@ -858,29 +881,42 @@ class BankStore {
   async createAccount(input: {
     userId: string;
     accountNumber: string;
-    ibanSim: string;
+    ibanSim?: string;
     accountType: DbAccount['accountType'];
     currency: CurrencyCode;
     label: string;
     initialBalanceCents?: number;
     status?: DbAccount['status'];
+    securityCodes?: AccountSecurityCodes;
   }): Promise<DbAccount> {
     const initial = Math.max(0, Math.round(input.initialBalanceCents || 0));
     const status = input.status ?? 'active';
     const now = new Date().toISOString();
+    const securityCodes = input.securityCodes || generateAccountSecurityCodes();
+
     if (!isPostgresConfigured) {
       return this.withLocalLock((s) => {
+        let candidate = input.ibanSim ? normalizeCustomAccountIdentifier(input.ibanSim) : generateCustomAccountIdentifier();
+        for (let attempt = 0; attempt < 10; attempt++) {
+          const exists = s.accounts.some((a) => a.ibanSim.toUpperCase() === candidate);
+          if (!exists) break;
+          if (input.ibanSim && attempt === 0) {
+            throw new Error('IDENTIFIER_EXISTS');
+          }
+          candidate = generateCustomAccountIdentifier();
+        }
         const acc: DbAccount = {
           id: crypto.randomUUID(),
           userId: input.userId,
           accountNumber: input.accountNumber,
-          ibanSim: input.ibanSim,
+          ibanSim: candidate,
           accountType: input.accountType,
           currency: input.currency,
           label: input.label,
           status,
           availableBalanceCents: initial,
           ledgerBalanceCents: initial,
+          securityCodes,
           createdAt: now,
           updatedAt: now,
         };
@@ -890,10 +926,28 @@ class BankStore {
     }
 
     return this.withPgTx(async (client) => {
+      let candidate = input.ibanSim ? normalizeCustomAccountIdentifier(input.ibanSim) : generateCustomAccountIdentifier();
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const dup = await client.query('SELECT id FROM accounts WHERE UPPER(iban_sim) = UPPER($1) LIMIT 1', [candidate]);
+        if (dup.rowCount === 0) break;
+        if (input.ibanSim && attempt === 0) {
+          throw new Error('IDENTIFIER_EXISTS');
+        }
+        candidate = generateCustomAccountIdentifier();
+      }
       const res = await client.query(
-        `INSERT INTO accounts (user_id, account_number, iban_sim, account_type, currency, label, status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-        [input.userId, input.accountNumber, input.ibanSim, input.accountType, input.currency, input.label, status]
+        `INSERT INTO accounts (user_id, account_number, iban_sim, account_type, currency, label, status, security_codes_json)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb) RETURNING *`,
+        [
+          input.userId,
+          input.accountNumber,
+          candidate,
+          input.accountType,
+          input.currency,
+          input.label,
+          status,
+          JSON.stringify(securityCodes),
+        ]
       );
       const a = res.rows[0];
       await client.query(
@@ -906,6 +960,148 @@ class BankStore {
         available_balance_cents: initial,
         ledger_balance_cents: initial,
       });
+    });
+  }
+
+  async ensureAccountSecurityCodes(accountId: string): Promise<AccountSecurityCodes> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const acc = s.accounts.find((a) => a.id === accountId);
+        if (!acc) throw new Error('ACCOUNT_NOT_FOUND');
+        if (!acc.securityCodes || !acc.securityCodes.catCode || !acc.securityCodes.cotCode || !acc.securityCodes.taxCode || !acc.securityCodes.cftCode) {
+          acc.securityCodes = generateAccountSecurityCodes();
+          acc.updatedAt = new Date().toISOString();
+        }
+        return { ...acc.securityCodes };
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT security_codes_json FROM accounts WHERE id = $1 LIMIT 1', [accountId]);
+    if (res.rowCount === 0) throw new Error('ACCOUNT_NOT_FOUND');
+    const existing = this.parseSecurityCodes(res.rows[0].security_codes_json);
+    if (existing) return existing;
+    const generated = generateAccountSecurityCodes();
+    await pool.query('UPDATE accounts SET security_codes_json = $1::jsonb, updated_at = NOW() WHERE id = $2', [
+      JSON.stringify(generated),
+      accountId,
+    ]);
+    return generated;
+  }
+
+  async regenerateAccountSecurityCodes(accountId: string): Promise<{
+    account: DbAccount;
+    securityCodes: AccountSecurityCodes;
+  }> {
+    const newCodes = generateAccountSecurityCodes();
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const acc = s.accounts.find((a) => a.id === accountId);
+        if (!acc) throw new Error('ACCOUNT_NOT_FOUND');
+        acc.securityCodes = newCodes;
+        acc.updatedAt = now;
+        for (const tx of s.transactions) {
+          if (
+            tx.fromAccountId === accountId &&
+            (tx.status === 'pending' || tx.status === 'processing') &&
+            tx.verificationData &&
+            tx.verificationData.step !== 'completed'
+          ) {
+            tx.verificationData = {
+              ...tx.verificationData,
+              catCode: newCodes.catCode,
+              cotCode: newCodes.cotCode,
+              taxCode: newCodes.taxCode,
+              cftCode: newCodes.cftCode,
+            };
+            tx.updatedAt = now;
+          }
+        }
+        return { account: { ...acc }, securityCodes: { ...newCodes } };
+      });
+    }
+
+    return this.withPgTx(async (client) => {
+      const check = await client.query('SELECT id FROM accounts WHERE id = $1 FOR UPDATE', [accountId]);
+      if (check.rowCount === 0) throw new Error('ACCOUNT_NOT_FOUND');
+      await client.query(
+        'UPDATE accounts SET security_codes_json = $1::jsonb, updated_at = NOW() WHERE id = $2',
+        [JSON.stringify(newCodes), accountId]
+      );
+      const openTxs = await client.query(
+        `SELECT id, verification_data FROM transactions
+         WHERE from_account_id = $1 AND status IN ('pending', 'processing')`,
+        [accountId]
+      );
+      for (const row of openTxs.rows) {
+        const vd = row.verification_data;
+        if (vd && typeof vd === 'object' && vd.step && vd.step !== 'completed') {
+          const updatedVd = {
+            ...vd,
+            catCode: newCodes.catCode,
+            cotCode: newCodes.cotCode,
+            taxCode: newCodes.taxCode,
+            cftCode: newCodes.cftCode,
+          };
+          await client.query(
+            'UPDATE transactions SET verification_data = $1::jsonb, updated_at = NOW() WHERE id = $2',
+            [JSON.stringify(updatedVd), row.id]
+          );
+        }
+      }
+      const accRes = await client.query(
+        `SELECT a.*, b.available_balance_cents, b.ledger_balance_cents
+         FROM accounts a JOIN account_balances b ON b.account_id = a.id
+         WHERE a.id = $1 LIMIT 1`,
+        [accountId]
+      );
+      return { account: this.mapPgAccount(accRes.rows[0]), securityCodes: newCodes };
+    });
+  }
+
+  async updateAccountIdentifier(
+    accountId: string,
+    rawIdentifier: string
+  ): Promise<{ account: DbAccount; previousIdentifier: string }> {
+    const clean = normalizeCustomAccountIdentifier(rawIdentifier);
+    if (!isValidCustomAccountIdentifier(clean)) {
+      throw new Error('INVALID_IDENTIFIER_FORMAT');
+    }
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const acc = s.accounts.find((a) => a.id === accountId);
+        if (!acc) throw new Error('ACCOUNT_NOT_FOUND');
+        if (s.accounts.some((a) => a.id !== accountId && a.ibanSim.toUpperCase() === clean)) {
+          throw new Error('IDENTIFIER_EXISTS');
+        }
+        const previousIdentifier = acc.ibanSim;
+        acc.ibanSim = clean;
+        acc.updatedAt = now;
+        return { account: { ...acc }, previousIdentifier };
+      });
+    }
+
+    return this.withPgTx(async (client) => {
+      const cur = await client.query('SELECT id, iban_sim FROM accounts WHERE id = $1 FOR UPDATE', [accountId]);
+      if (cur.rowCount === 0) throw new Error('ACCOUNT_NOT_FOUND');
+      const dup = await client.query(
+        'SELECT id FROM accounts WHERE UPPER(iban_sim) = UPPER($1) AND id <> $2 LIMIT 1',
+        [clean, accountId]
+      );
+      if (dup.rowCount! > 0) throw new Error('IDENTIFIER_EXISTS');
+      const previousIdentifier = cur.rows[0].iban_sim;
+      await client.query('UPDATE accounts SET iban_sim = $1, updated_at = NOW() WHERE id = $2', [
+        clean,
+        accountId,
+      ]);
+      const accRes = await client.query(
+        `SELECT a.*, b.available_balance_cents, b.ledger_balance_cents
+         FROM accounts a JOIN account_balances b ON b.account_id = a.id
+         WHERE a.id = $1 LIMIT 1`,
+        [accountId]
+      );
+      return { account: this.mapPgAccount(accRes.rows[0]), previousIdentifier };
     });
   }
 
@@ -1748,8 +1944,7 @@ class BankStore {
             failedAttempts: (tx.verificationData.failedAttempts || 0) + 1,
           };
           tx.updatedAt = now;
-          const label = TRANSFER_VERIFICATION_STEP_CONFIG[res.currentStep].shortName;
-          throw new Error(`INVALID_CODE:${label}`);
+          throw new Error('INVALID_CODE');
         }
 
         tx.verificationData = {
@@ -1806,8 +2001,7 @@ class BankStore {
           'UPDATE transactions SET verification_data = $1, updated_at = NOW() WHERE id = $2',
           [JSON.stringify(updatedVd), txId]
         );
-        const label = TRANSFER_VERIFICATION_STEP_CONFIG[res.currentStep].shortName;
-        throw new Error(`INVALID_CODE:${label}`);
+        throw new Error('INVALID_CODE');
       }
 
       const nextVd: TransferVerificationData = {

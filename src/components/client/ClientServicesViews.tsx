@@ -1,11 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, Check, Download, FileText, Mail, Search, Send, Shield } from 'lucide-react';
+import { Bell, Check, Download, FileText, KeyRound, Mail, Search, Send, Shield } from 'lucide-react';
 import {
   CURRENCY_LIST,
   CurrencyCode,
   FINANCING_STATUS_LABELS,
   SUPPORT_EMAIL,
-  TRANSFER_STAGE_LABELS,
   TX_STATUS_LABELS,
   TX_TYPE_LABELS,
   formatMoney,
@@ -26,9 +25,11 @@ import { SupportContactCard } from '../SupportContactCard.tsx';
 export function TransactionsHistoryView({
   transactions,
   accounts,
+  onResumeTransfer,
 }: {
   transactions: BankTransaction[];
   accounts: BankAccount[];
+  onResumeTransfer?: (tx: BankTransaction) => void;
 }) {
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -128,6 +129,14 @@ export function TransactionsHistoryView({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {filtered.map((tx) => {
                 const isCredit = Boolean(tx.toAccountId && accountIds.has(tx.toAccountId) && !tx.fromAccountId);
+                const canResume =
+                  Boolean(onResumeTransfer) &&
+                  (tx.operationType === 'internal_transfer' ||
+                    tx.operationType === 'beneficiary_transfer' ||
+                    tx.operationType === 'international_transfer') &&
+                  (tx.status === 'pending' || tx.status === 'processing') &&
+                  tx.verificationState &&
+                  tx.verificationState.step !== 'completed';
                 return (
                   <tr key={tx.id} className="hover:bg-[#F4F6F9]/50 dark:hover:bg-[#142D4E]/30">
                     <td className="px-4 py-3 font-mono-tabular text-xs font-medium text-[#0B1F3A] dark:text-slate-200">
@@ -163,13 +172,13 @@ export function TransactionsHistoryView({
                     </td>
                     <td className="px-4 py-3">
                       <StatusText status={tx.status} />
-                      {tx.progressStage && (
-                        <div className="mt-0.5 text-[11px] text-[#64748B]">
-                          {TRANSFER_STAGE_LABELS[tx.progressStage]}
+                      {tx.verificationState && tx.status !== 'completed' && (
+                        <div className="mt-0.5 font-mono-tabular text-[11px] font-semibold text-[#0B1F3A] dark:text-slate-200">
+                          Progression : {tx.verificationState.progressPercent} %
                         </div>
                       )}
                       {tx.pendingReason && (
-                        <div className="mt-0.5 text-[11px] font-medium text-[#0B1F3A] dark:text-slate-300">
+                        <div className="mt-0.5 text-[11px] font-medium text-[#64748B] dark:text-slate-300">
                           {tx.pendingReason}
                         </div>
                       )}
@@ -179,19 +188,31 @@ export function TransactionsHistoryView({
                       {formatMoney(tx.amountCents, tx.currency)}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          downloadAuthenticatedFile(
-                            `/api/client/documents/receipt/${tx.id}/pdf`,
-                            `Justificatif-${tx.reference}.pdf`
-                          )
-                        }
-                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-700 dark:text-slate-200"
-                      >
-                        <FileText className="h-3.5 w-3.5" />
-                        <span>PDF</span>
-                      </button>
+                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        {canResume && (
+                          <button
+                            type="button"
+                            onClick={() => onResumeTransfer?.(tx)}
+                            className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+                          >
+                            <KeyRound className="h-3 w-3" />
+                            <span>Poursuivre</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadAuthenticatedFile(
+                              `/api/client/documents/receipt/${tx.id}/pdf`,
+                              `Justificatif-${tx.reference}.pdf`
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-700 dark:text-slate-200"
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                          <span>PDF</span>
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -256,8 +277,14 @@ export function FinancingView({
   };
 
   const handleSubmitDraft = async (id: string) => {
-    await apiRequest(`/api/client/financing/${id}/submit`, { method: 'POST' });
-    await onRefresh();
+    setFeedback('');
+    try {
+      await apiRequest(`/api/client/financing/${id}/submit`, { method: 'POST' });
+      await onRefresh();
+      setFeedback('Brouillon transmis pour examen administratif.');
+    } catch (err: any) {
+      setFeedback(err.message || 'Impossible de transmettre le brouillon.');
+    }
   };
 
   const monthlyIndicative =
@@ -383,7 +410,7 @@ export function FinancingView({
               type="button"
               disabled={loading}
               onClick={() => submitRequest(false)}
-              className="flex-1 rounded-lg bg-[#0B1F3A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+              className="flex-1 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
             >
               Soumettre la demande
             </button>
@@ -442,7 +469,7 @@ export function FinancingView({
                       <button
                         type="button"
                         onClick={() => handleSubmitDraft(f.id)}
-                        className="rounded-lg bg-[#0B1F3A] px-3 py-1.5 text-xs font-semibold text-white dark:bg-white dark:text-[#0B1F3A]"
+                        className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
                       >
                         Transmettre
                       </button>
@@ -880,7 +907,7 @@ export function ProfileSettingsView() {
           </div>
           <button
             type="submit"
-            className="rounded-lg bg-[#0B1F3A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+            className="rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700"
           >
             Enregistrer les modifications
           </button>
@@ -917,7 +944,7 @@ export function ProfileSettingsView() {
           </div>
           <button
             type="submit"
-            className="rounded-lg bg-[#0B1F3A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+            className="rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700"
           >
             Mettre à jour le mot de passe
           </button>
@@ -990,7 +1017,7 @@ export function ProfileSettingsView() {
         </div>
         <button
           type="submit"
-          className="rounded-lg bg-[#0B1F3A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+          className="rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700"
         >
           Mettre à jour le code PIN
         </button>
@@ -1011,7 +1038,7 @@ export function ProfileSettingsView() {
                 <button
                   type="button"
                   onClick={() => handleRevokeSession(s.id)}
-                  className="rounded border border-slate-300 px-3 py-1 font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
+                  className="rounded bg-red-600 px-3 py-1 font-semibold text-white hover:bg-red-700"
                 >
                   Révoquer
                 </button>
@@ -1140,7 +1167,7 @@ export function SupportZohoView() {
           <button
             type="submit"
             disabled={loading}
-            className="inline-flex items-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+            className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
           >
             <Send className="h-3.5 w-3.5" />
             <span>{loading ? 'Envoi...' : 'Envoyer le message'}</span>

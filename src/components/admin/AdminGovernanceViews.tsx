@@ -1,11 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Download, Shield, UserPlus } from 'lucide-react';
-import { ROLE_LABELS, RoleCode } from '../../shared/banking.ts';
+import { Download, KeyRound, Shield, ShieldCheck } from 'lucide-react';
 import { apiRequest, downloadAuthenticatedFile } from '../../services/apiClient.ts';
-import type { AdminActionEntry, AuditLogEntry, UserProfile } from '../../types/api.ts';
-import { StatusText } from '../StatusText.tsx';
-
-import { KeyRound, ShieldCheck } from 'lucide-react';
+import type { AdminActionEntry, AuditLogEntry } from '../../types/api.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
 
 export function AdminStaffView() {
@@ -127,7 +123,7 @@ export function AdminStaffView() {
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <form
           onSubmit={handleUpdateProfile}
-          className="space-y-4 rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
+          className="space-y-4 rounded-lg border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
         >
           <div className="flex items-center gap-2 text-base font-bold text-[#0B1F3A] dark:text-white">
             <ShieldCheck className="h-4 w-4" />
@@ -158,7 +154,7 @@ export function AdminStaffView() {
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold">Prénom</label>
               <input
@@ -184,7 +180,7 @@ export function AdminStaffView() {
           <button
             type="submit"
             disabled={loadingProfile}
-            className="rounded-lg bg-[#0B1F3A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#142D4E] disabled:opacity-60 dark:bg-white dark:text-[#0B1F3A]"
+            className="rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
           >
             {loadingProfile ? 'Enregistrement...' : 'Mettre à jour mon identifiant et e-mail'}
           </button>
@@ -192,7 +188,7 @@ export function AdminStaffView() {
 
         <form
           onSubmit={handleChangePassword}
-          className="space-y-4 rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
+          className="space-y-4 rounded-lg border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
         >
           <div className="flex items-center gap-2 text-base font-bold text-[#0B1F3A] dark:text-white">
             <KeyRound className="h-4 w-4" />
@@ -241,7 +237,7 @@ export function AdminStaffView() {
           <button
             type="submit"
             disabled={loadingPass}
-            className="rounded-lg bg-[#0B1F3A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#142D4E] disabled:opacity-60 dark:bg-white dark:text-[#0B1F3A]"
+            className="rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
           >
             {loadingPass ? 'Mise à jour...' : 'Changer le mot de passe'}
           </button>
@@ -250,7 +246,7 @@ export function AdminStaffView() {
 
       <form
         onSubmit={handleChangePin}
-        className="space-y-4 rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
+        className="space-y-4 rounded-lg border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
       >
         <div className="flex items-center gap-2 text-base font-bold text-[#0B1F3A] dark:text-white">
           <KeyRound className="h-4 w-4" />
@@ -315,7 +311,7 @@ export function AdminStaffView() {
         <button
           type="submit"
           disabled={loadingPin}
-          className="rounded-lg bg-[#0B1F3A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#142D4E] disabled:opacity-60 dark:bg-white dark:text-[#0B1F3A]"
+          className="rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
         >
           {loadingPin ? 'Mise à jour...' : 'Changer le code PIN'}
         </button>
@@ -400,7 +396,7 @@ export function AdminAuditAndSystemView({ canBackup }: { canBackup: boolean }) {
       {canBackup && (
         <form
           onSubmit={handleSaveSettings}
-          className="flex flex-wrap items-end gap-4 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
+          className="flex flex-wrap items-end gap-4 rounded-lg border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
         >
           <div>
             <label className="mb-1 block text-xs font-semibold">
@@ -424,7 +420,7 @@ export function AdminAuditAndSystemView({ canBackup }: { canBackup: boolean }) {
           </label>
           <button
             type="submit"
-            className="rounded-lg bg-[#0B1F3A] px-4 py-2 text-xs font-semibold text-white dark:bg-white dark:text-[#0B1F3A]"
+            className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
           >
             Sauvegarder
           </button>
@@ -432,7 +428,7 @@ export function AdminAuditAndSystemView({ canBackup }: { canBackup: boolean }) {
       )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+        <div className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
           <div className="mb-3 flex items-center gap-2 font-display text-sm font-bold">
             <Shield className="h-4 w-4" />
             <span>Journal d’audit sécurité ({auditLogs.length})</span>
@@ -440,7 +436,7 @@ export function AdminAuditAndSystemView({ canBackup }: { canBackup: boolean }) {
           <div className="max-h-96 divide-y divide-slate-100 overflow-y-auto text-xs dark:divide-slate-800">
             {auditLogs.map((l) => (
               <div key={l.id} className="py-2.5">
-                <div className="flex items-center justify-between font-medium">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
                   <span className="font-mono-tabular">{l.action}</span>
                   <span className="text-[#64748B]">
                     {new Date(l.createdAt).toLocaleString('fr-FR')}
@@ -454,14 +450,14 @@ export function AdminAuditAndSystemView({ canBackup }: { canBackup: boolean }) {
           </div>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+        <div className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
           <div className="mb-3 font-display text-sm font-bold">
             Journal des décisions administratives ({adminActions.length})
           </div>
           <div className="max-h-96 divide-y divide-slate-100 overflow-y-auto text-xs dark:divide-slate-800">
             {adminActions.map((a) => (
               <div key={a.id} className="py-2.5">
-                <div className="flex items-center justify-between font-medium">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
                   <span className="font-mono-tabular">{a.actionType}</span>
                   <span className="text-[#64748B]">
                     {new Date(a.createdAt).toLocaleString('fr-FR')}

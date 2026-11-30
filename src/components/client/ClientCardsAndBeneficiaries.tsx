@@ -108,7 +108,7 @@ export function CardsView({
         <button
           type="button"
           onClick={() => setShowNew((v) => !v)}
-          className="inline-flex items-center gap-2 rounded-lg bg-[#0B1F3A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#142D4E] whitespace-nowrap dark:bg-white dark:text-[#0B1F3A]"
+          className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
         >
           <Plus className="h-4 w-4" />
           <span>Demander une carte</span>
@@ -158,7 +158,7 @@ export function CardsView({
             <button
               type="submit"
               disabled={loadingId === 'new'}
-              className="w-full rounded-lg bg-[#0B1F3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+              className="w-full rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
             >
               {loadingId === 'new' ? 'Création...' : 'Émettre la carte'}
             </button>
@@ -217,7 +217,11 @@ export function CardsView({
                       type="button"
                       disabled={loadingId === card.id}
                       onClick={() => handleCardAction(card.id, 'toggle-block')}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#0B1F3A] px-3 py-1.5 text-xs font-semibold text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-500 dark:text-white dark:hover:bg-[#142D4E]"
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60 ${
+                        card.status === 'active'
+                          ? 'bg-red-600 hover:bg-red-700'
+                          : 'bg-emerald-600 hover:bg-emerald-700'
+                      }`}
                     >
                       {card.status === 'active' ? (
                         <>
@@ -238,7 +242,11 @@ export function CardsView({
                       type="button"
                       disabled={loadingId === card.id}
                       onClick={() => handleCardAction(card.id, 'toggle-active')}
-                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-700 dark:text-slate-200 dark:hover:bg-[#142D4E]"
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60 ${
+                        card.status === 'active'
+                          ? 'bg-red-600 hover:bg-red-700'
+                          : 'bg-emerald-600 hover:bg-emerald-700'
+                      }`}
                     >
                       {card.status === 'active' ? 'Désactiver' : 'Réactiver'}
                     </button>
@@ -325,7 +333,7 @@ export function CardsView({
             <button
               type="submit"
               disabled={loadingId === 'merchant'}
-              className="rounded-lg bg-[#0B1F3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+              className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
             >
               Valider le paiement
             </button>
@@ -393,8 +401,14 @@ export function BeneficiariesView({
   };
 
   const handleDelete = async (id: string) => {
-    await apiRequest(`/api/client/beneficiaries/${id}`, { method: 'DELETE' });
-    await onRefresh();
+    setFeedback('');
+    try {
+      await apiRequest(`/api/client/beneficiaries/${id}`, { method: 'DELETE' });
+      await onRefresh();
+      setFeedback('Bénéficiaire supprimé.');
+    } catch (err: any) {
+      setFeedback(err.message || 'Impossible de supprimer ce bénéficiaire.');
+    }
   };
 
   const startEdit = (b: Beneficiary) => {
@@ -508,7 +522,7 @@ export function BeneficiariesView({
           <button
             type="submit"
             disabled={loading}
-            className="rounded-lg bg-[#0B1F3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+            className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
           >
             {editingId ? 'Enregistrer les modifications' : 'Ajouter le bénéficiaire'}
           </button>
@@ -516,7 +530,7 @@ export function BeneficiariesView({
             <button
               type="button"
               onClick={resetForm}
-              className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium dark:border-slate-700"
+              className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700"
             >
               Annuler
             </button>
@@ -546,7 +560,7 @@ export function BeneficiariesView({
                   <button
                     type="button"
                     onClick={() => onStartTransfer(b.id)}
-                    className="rounded-lg bg-[#0B1F3A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
                   >
                     Virer
                   </button>
@@ -561,7 +575,7 @@ export function BeneficiariesView({
                     type="button"
                     onClick={() => handleDelete(b.id)}
                     aria-label="Supprimer le bénéficiaire"
-                    className="rounded-lg border border-slate-300 p-1.5 text-[#64748B] hover:text-[#0B1F3A] dark:border-slate-700"
+                    className="rounded-lg bg-red-600 p-1.5 text-white hover:bg-red-700"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>

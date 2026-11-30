@@ -4,6 +4,8 @@ import {
   ArrowDownLeft,
   ArrowLeftRight,
   Bell,
+  Check,
+  Copy,
   CreditCard,
   FileText,
   HelpCircle,
@@ -105,6 +107,8 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
   const [financing, setFinancing] = useState<FinancingRequest[]>([]);
   const [beneficiaries, setBeneficiaries] = useState<Beneficiary[]>([]);
   const [preselectedBeneficiary, setPreselectedBeneficiary] = useState<string | undefined>();
+  const [resumeTransferTx, setResumeTransferTx] = useState<BankTransaction | null>(null);
+  const [copiedId, setCopiedId] = useState(false);
 
   const loadData = useCallback(async () => {
     try {
@@ -195,8 +199,19 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
     }
   };
 
+  const primaryAccount = accounts[0] || null;
+  const handleCopyIdentifier = async (val: string) => {
+    try {
+      await navigator.clipboard.writeText(val);
+      setCopiedId(true);
+      window.setTimeout(() => setCopiedId(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
   return (
-    <div className="flex min-h-screen bg-white text-[#0B1F3A] dark:bg-[#060F1D] dark:text-slate-100">
+    <div className="flex min-h-screen overflow-x-hidden bg-white text-[#0B1F3A] dark:bg-[#060F1D] dark:text-slate-100">
       {/* Desktop Navy Sidebar */}
       <aside className="hidden w-64 shrink-0 flex-col bg-[#0B1F3A] text-white lg:flex">
         <div className="border-b border-white/10 px-6 py-5">
@@ -305,8 +320,8 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Bar Contract (3 zones) */}
-        <header className="flex items-center justify-between gap-8 border-b border-slate-200 bg-white px-6 py-3.5 dark:border-slate-800 dark:bg-[#0B1F3A]">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-3 sm:gap-6 sm:px-6 sm:py-3.5 dark:border-slate-800 dark:bg-[#0B1F3A]">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
@@ -315,8 +330,9 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
             >
               <Menu className="h-4 w-4" />
             </button>
-            <div className="truncate text-sm font-semibold text-[#0B1F3A] dark:text-white">
-              ADOCREDIT BANK / {activeTabTitle}
+            <div className="truncate text-xs font-semibold text-[#0B1F3A] sm:text-sm dark:text-white">
+              <span className="hidden sm:inline">ADOCREDIT BANK / </span>
+              {activeTabTitle}
             </div>
           </div>
 
@@ -328,7 +344,7 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
             <span className="font-mono-tabular">{user?.clientCode}</span>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <LanguageSelector compact />
             <button
               type="button"
@@ -341,14 +357,15 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
             <button
               type="button"
               onClick={() => handleTabChange('transfers')}
-              className="rounded-lg bg-[#0B1F3A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] whitespace-nowrap shrink-0 dark:bg-white dark:text-[#0B1F3A]"
+              className="rounded-lg bg-emerald-600 px-2.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 sm:px-3.5 whitespace-nowrap shrink-0"
             >
-              Nouveau virement
+              <span className="sm:hidden">Virement</span>
+              <span className="hidden sm:inline">Nouveau virement</span>
             </button>
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 p-6 sm:p-8">
+        <main className="mx-auto w-full max-w-6xl flex-1 p-4 sm:p-8">
           {loading ? (
             <div className="space-y-4">
               <div className="h-28 animate-pulse rounded-lg bg-slate-200 dark:bg-slate-800" />
@@ -356,35 +373,6 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
             </div>
           ) : (
             <>
-              {isClientInactive && (
-                <div className="mb-6 space-y-3 rounded-xl border border-[#0B1F3A]/25 bg-[#F4F6F9] px-5 py-4 dark:border-slate-700 dark:bg-[#0B1F3A]">
-                  <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div className="flex items-start gap-3">
-                      <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-[#0B1F3A] dark:text-white" />
-                      <div className="space-y-0.5 text-sm">
-                        <div className="font-display font-bold text-[#0B1F3A] dark:text-white">
-                          {user?.status === 'pending_approval'
-                            ? 'Dossier en attente d’approbation administrative'
-                            : 'Compte approuvé — Actuellement inactif'}
-                        </div>
-                        <p className="text-xs leading-relaxed text-[#64748B] dark:text-slate-300">
-                          {user?.status === 'pending_approval'
-                            ? 'Votre demande d’ouverture de compte est en cours d’examen par notre administration. Vos opérations financières seront disponibles après approbation puis activation.'
-                            : 'Votre demande d’ouverture de compte a bien été approuvée par ADOCREDIT BANK. Votre compte demeure toutefois inactif jusqu’à son activation finale par l’administration. Les virements et dépôts seront débloqués dès son activation.'}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleTabChange('support')}
-                      className="rounded-lg bg-[#0B1F3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] whitespace-nowrap dark:bg-white dark:text-[#0B1F3A]"
-                    >
-                      Ouvrir un ticket support
-                    </button>
-                  </div>
-                  <SupportContactCard compact />
-                </div>
-              )}
               {tab === 'dashboard' && (
                 <div className="space-y-8">
                   <div className="flex flex-wrap items-end justify-between gap-4">
@@ -499,8 +487,38 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
                     </div>
                   </div>
 
+                  {/* Identifiant de compte personnalisé */}
+                  {primaryAccount && (
+                    <div className="rounded-xl border border-slate-200 bg-[#F4F6F9]/70 p-4 sm:p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/50">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0 space-y-1">
+                          <div className="text-xs font-semibold tracking-wide text-[#64748B] uppercase dark:text-slate-300">
+                            Identifiant de compte ({primaryAccount.label})
+                          </div>
+                          <div
+                            data-no-translate="true"
+                            className="break-all font-mono-tabular text-sm font-bold text-[#0B1F3A] sm:text-base dark:text-white"
+                          >
+                            {primaryAccount.ibanSim}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyIdentifier(primaryAccount.ibanSim)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#0B1F3A] bg-white px-3.5 py-2 text-xs font-semibold text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-500 dark:bg-[#060F1D] dark:text-white"
+                        >
+                          {copiedId ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                          <span>{copiedId ? 'Copié !' : 'Copier l’identifiant'}</span>
+                        </button>
+                      </div>
+                      <p className="mt-2 text-[11px] leading-relaxed text-[#64748B] dark:text-slate-400">
+                        Cet identifiant personnalisé propre à ADOCREDIT BANK est généré à titre technique et ne constitue pas un IBAN français officiel utilisable pour recevoir ou envoyer de véritables virements bancaires externes.
+                      </p>
+                    </div>
+                  )}
+
                   {/* Latest Transactions */}
-                  <div className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+                  <div className="rounded-lg border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
                     <div className="mb-4 flex items-center justify-between">
                       <h3 className="font-display text-base font-bold text-[#0B1F3A] dark:text-white">
                         Dernières transactions
@@ -553,6 +571,40 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
                       </div>
                     )}
                   </div>
+
+                  {/* Message sur le statut du compte déplacé en BAS du tableau de bord */}
+                  {isClientInactive && (
+                    <div className="space-y-3 rounded-xl border border-red-300 bg-red-50/70 px-4 py-4 sm:px-5 dark:border-red-800/60 dark:bg-red-950/30">
+                      <div className="flex flex-wrap items-start justify-between gap-4">
+                        <div className="flex items-start gap-3">
+                          <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-700 dark:text-red-400" />
+                          <div className="space-y-1 text-sm">
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              <span className="font-display font-bold text-[#0B1F3A] dark:text-white">
+                                {user?.status === 'pending_approval'
+                                  ? 'Dossier en attente d’approbation administrative'
+                                  : "Votre demande d'ouverture de compte a bien été approuvée par ADOCREDIT BANK."}
+                              </span>
+                              <StatusText status={user?.status === 'pending_approval' ? 'pending_approval' : 'inactive'} />
+                            </div>
+                            <p className="text-xs leading-relaxed text-[#334155] dark:text-slate-300">
+                              {user?.status === 'pending_approval'
+                                ? 'Votre demande d’ouverture de compte est en cours d’examen par notre administration. Vos opérations financières seront disponibles après approbation puis activation.'
+                                : "Votre compte demeure actuellement inactif jusqu'à son activation finale par notre administration. Les virements et dépôts seront disponibles dès activation."}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleTabChange('support')}
+                          className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+                        >
+                          Ouvrir un ticket support
+                        </button>
+                      </div>
+                      <SupportContactCard compact title="Service clientèle ADOCREDIT BANK" />
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -571,6 +623,10 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
                   transactions={transactions}
                   beneficiaries={beneficiaries}
                   initialBeneficiaryId={preselectedBeneficiary}
+                  initialResumeTx={resumeTransferTx}
+                  onClearResumeTx={() => setResumeTransferTx(null)}
+                  isClientInactive={isClientInactive}
+                  clientStatus={user?.status}
                   onRefresh={loadData}
                   onNavigateSupport={() => handleTabChange('support')}
                 />
@@ -601,7 +657,14 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
                 />
               )}
               {tab === 'history' && (
-                <TransactionsHistoryView transactions={transactions} accounts={accounts} />
+                <TransactionsHistoryView
+                  transactions={transactions}
+                  accounts={accounts}
+                  onResumeTransfer={(tx) => {
+                    setResumeTransferTx(tx);
+                    handleTabChange('transfers');
+                  }}
+                />
               )}
               {tab === 'financing' && (
                 <FinancingView

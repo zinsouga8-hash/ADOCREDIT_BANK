@@ -102,11 +102,13 @@ CREATE TABLE IF NOT EXISTS accounts (
   currency VARCHAR(8) NOT NULL DEFAULT 'MUR',
   label VARCHAR(120) NOT NULL,
   status VARCHAR(24) NOT NULL DEFAULT 'pending_approval', -- pending_approval | inactive | active | rejected | suspended | closed
+  security_codes_json JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS idx_accounts_user ON accounts(user_id);
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS security_codes_json JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 CREATE TABLE IF NOT EXISTS account_balances (
   account_id UUID PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,

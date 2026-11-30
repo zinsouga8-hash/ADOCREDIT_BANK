@@ -242,36 +242,36 @@ export const TRANSFER_VERIFICATION_STEP_CONFIG: Record<
     shortName: 'CAT',
     percent: 70,
     nextPercent: 80,
-    promptTitle: "Code d'Autorisation de Transfert (CAT) requis",
+    promptTitle: 'Vérification de sécurité requise',
     promptMessage:
-      "Votre transfert est bloqué à 70 % pour vérification sécurisée. Veuillez saisir votre Code d'Autorisation de Transfert (CAT). Si vous ne l'avez pas encore reçu, contactez directement notre service client pour l'obtenir.",
+      "Votre transfert a atteint 70 % de progression (30 % restants). Veuillez saisir le code de sécurité communiqué par notre service clientèle pour poursuivre l'opération.",
   },
   cot: {
     codeLabel: 'Code COT (Cost of Transfer)',
     shortName: 'COT',
     percent: 80,
     nextPercent: 90,
-    promptTitle: 'Code COT requis pour poursuivre',
+    promptTitle: 'Vérification de sécurité requise',
     promptMessage:
-      "La vérification a progressé jusqu'à 80 %. Veuillez saisir votre code COT afin de débloquer l'étape suivante. Si vous ne disposez pas de ce code, contactez directement notre service client pour l'obtenir.",
+      "Votre transfert a atteint 80 % de progression (20 % restants). Veuillez saisir le code de vérification complémentaire transmis par notre service clientèle pour poursuivre l'opération.",
   },
   tax: {
     codeLabel: "Code d'Impôt sur le Transfert",
     shortName: 'IMPÔT',
     percent: 90,
     nextPercent: 98,
-    promptTitle: "Code relatif à l'impôt sur le transfert requis",
+    promptTitle: 'Vérification de sécurité requise',
     promptMessage:
-      "Votre transfert a atteint 90 %. Veuillez saisir le code relatif à l'impôt sur le transfert en cours. Si vous n'avez pas ce code, veuillez contacter notre service client directement pour l'obtenir.",
+      "Votre transfert a atteint 90 % de progression (10 % restants). Veuillez saisir le code de conformité fiscale fourni par notre service clientèle pour poursuivre l'opération.",
   },
   cft: {
     codeLabel: 'Code de Finalisation de Transfert (CFT)',
     shortName: 'CFT',
     percent: 98,
     nextPercent: 100,
-    promptTitle: 'Code de Finalisation de Transfert (CFT) requis',
+    promptTitle: 'Vérification de sécurité requise',
     promptMessage:
-      'Votre transfert est à 98 % et prêt à être finalisé. Veuillez saisir le dernier code de finalisation de transfert (CFT) fourni par notre service client pour exécuter définitivement le transfert.',
+      'Votre transfert a atteint 98 % de progression (2 % restants). Veuillez saisir le code final de validation transmis par notre service clientèle pour finaliser définitivement votre virement.',
   },
 };
 
@@ -330,8 +330,115 @@ export const SUPPORT_MAILTO_URL = `mailto:${SUPPORT_EMAIL}`;
 export const REGISTRATION_RECEIVED_MESSAGE =
   "Votre demande d'inscription a bien été reçue. Elle sera examinée par notre service administratif. Vous serez informé dès que votre compte aura été approuvé.";
 
-export const INACTIVE_ACCOUNT_OPERATION_ERROR =
-  "Votre compte est actuellement inactif. Veuillez contacter le service client pour activer votre compte et réessayer.";
+export const INACTIVE_ACCOUNT_IMPOSSIBLE_MESSAGE =
+  "Votre compte est actuellement inactif. Veuillez contacter notre service clientèle pour demander son activation avant d'effectuer cette opération.";
+
+export const INACTIVE_ACCOUNT_OPERATION_ERROR = INACTIVE_ACCOUNT_IMPOSSIBLE_MESSAGE;
+
+export const CUSTOM_ACCOUNT_ID_REGEX = /^FR76\d{19}$/;
+
+export function normalizeCustomAccountIdentifier(raw: string): string {
+  return raw.replace(/\s+/g, '').toUpperCase();
+}
+
+export function isValidCustomAccountIdentifier(raw: string): boolean {
+  return CUSTOM_ACCOUNT_ID_REGEX.test(normalizeCustomAccountIdentifier(raw));
+}
+
+export interface FinancingOfferInfo {
+  id: string;
+  title: string;
+  subtitle: string;
+  amountRange: string;
+  durationRange: string;
+  indicativeRate: string;
+  summary: string;
+  conditions: string[];
+  disclaimer: string;
+}
+
+export const FINANCING_OFFERS: FinancingOfferInfo[] = [
+  {
+    id: 'personal',
+    title: 'Prêt personnel',
+    subtitle: 'Projets personnels et trésorerie',
+    amountRange: '1 000 € à 75 000 €',
+    durationRange: '12 à 84 mois',
+    indicativeRate: 'À partir de 3,90 % TAEG indicatif',
+    summary:
+      'Financement flexible adapté à vos besoins courants, équipements, voyages ou regroupement de dépenses sans justificatif complexe.',
+    conditions: [
+      'Montant indicatif entre 1 000 € et 75 000 € (ou équivalent MUR, USD, GBP, CHF)',
+      'Durée de remboursement modulable de 12 à 84 mois',
+      'Étude personnalisée et versement sur votre compte ADOCREDIT BANK après approbation',
+    ],
+    disclaimer: 'Simulation indicative sans engagement contractuel ni offre préalable réglementée.',
+  },
+  {
+    id: 'auto',
+    title: 'Prêt automobile',
+    subtitle: 'Véhicules neufs, hybrides ou d’occasion',
+    amountRange: '3 000 € à 100 000 €',
+    durationRange: '12 à 72 mois',
+    indicativeRate: 'À partir de 3,45 % TAEG indicatif',
+    summary:
+      'Solution dédiée à l’acquisition d’un véhicule particulier ou utilitaire, électrique, hybride ou thermique, avec mensualités fixes.',
+    conditions: [
+      'Montant indicatif de 3 000 € à 100 000 € selon la valeur du véhicule',
+      'Durée souple de 12 à 72 mois avec simulation d’échéance immédiate',
+      'Possibilité de financement intégral sans apport obligatoire',
+    ],
+    disclaimer: 'Simulation indicative sans engagement contractuel ni offre préalable réglementée.',
+  },
+  {
+    id: 'mortgage',
+    title: 'Prêt immobilier',
+    subtitle: 'Acquisition, résidence ou investissement',
+    amountRange: '30 000 € à 1 500 000 €',
+    durationRange: '60 à 300 mois',
+    indicativeRate: 'À partir de 3,15 % TAEG indicatif',
+    summary:
+      'Accompagnement financier structuré pour vos projets d’achat immobilier, travaux de rénovation ou investissement locatif.',
+    conditions: [
+      'Enveloppe indicative de 30 000 € à 1 500 000 € multidevises',
+      'Planification longue durée jusqu’à 25 ans (300 mois)',
+      'Suivi administratif dédié et édition du dossier PDF complet',
+    ],
+    disclaimer: 'Simulation indicative sans engagement contractuel ni offre préalable réglementée.',
+  },
+  {
+    id: 'student',
+    title: 'Prêt étudiant',
+    subtitle: 'Études supérieures et mobilité internationale',
+    amountRange: '1 500 € à 60 000 €',
+    durationRange: '12 à 96 mois',
+    indicativeRate: 'À partir de 1,90 % TAEG indicatif',
+    summary:
+      'Financement préférentiel conçu pour couvrir les frais de scolarité, le logement étudiant et les séjours académiques à l’étranger.',
+    conditions: [
+      'Taux indicatif allégé dès 1,90 % pour les cursus supérieurs',
+      'Enveloppe modulable entre 1 500 € et 60 000 €',
+      'Souplesse de durée entre 12 et 96 mois',
+    ],
+    disclaimer: 'Simulation indicative sans engagement contractuel ni offre préalable réglementée.',
+  },
+  {
+    id: 'business',
+    title: 'Financement professionnel',
+    subtitle: 'Entreprises, indépendants et croissance',
+    amountRange: '5 000 € à 500 000 €',
+    durationRange: '12 à 120 mois',
+    indicativeRate: 'À partir de 4,10 % TAEG indicatif',
+    summary:
+      'Ligne d’investissement et de trésorerie destinée aux entrepreneurs, PME et professions libérales pour soutenir le développement d’activité.',
+    conditions: [
+      'Capacité indicative de 5 000 € à 500 000 € en EUR, MUR, USD, GBP ou CHF',
+      'Durée d’amortissement de 12 à 120 mois adaptée aux cycles d’exploitation',
+      'Décaissement direct sur le compte désigné après validation administrative',
+    ],
+    disclaimer: 'Simulation indicative sans engagement contractuel ni offre préalable réglementée.',
+  },
+];
 
 export function normalizeIban(raw: string): string {
   return raw.replace(/\s+/g, '').toUpperCase();

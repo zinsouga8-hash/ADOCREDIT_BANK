@@ -21,13 +21,13 @@ export function PublicTopBar({ currentView, onNavigate }: PublicTopBarProps) {
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-sm dark:border-slate-800 dark:bg-[#0B1F3A]/95">
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-6 px-6 py-4">
+      <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-3 sm:gap-6 sm:px-6 sm:py-4">
         <button
           type="button"
           onClick={() => onNavigate('home')}
-          className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0"
+          className="flex min-w-0 items-center gap-2 text-left whitespace-nowrap sm:gap-2.5"
         >
-          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#0B1F3A] text-white dark:bg-white dark:text-[#0B1F3A]">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#0B1F3A] text-white sm:h-9 sm:w-9 dark:bg-white dark:text-[#0B1F3A]">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path
                 d="M3 20H21M5 17V10M9.5 17V10M14.5 17V10M19 17V10M12 4L3 8.5H21L12 4Z"
@@ -38,23 +38,30 @@ export function PublicTopBar({ currentView, onNavigate }: PublicTopBarProps) {
               />
             </svg>
           </span>
-          <span>
-            <span className="block font-display text-base font-bold tracking-tight text-[#0B1F3A] dark:text-white">
+          <span className="min-w-0">
+            <span className="block truncate font-display text-sm font-bold tracking-tight text-[#0B1F3A] sm:text-base dark:text-white">
               ADOCREDIT BANK
             </span>
-            <span className="block text-[10px] font-medium tracking-wider text-[#64748B] uppercase dark:text-slate-300">
+            <span className="hidden text-[10px] font-medium tracking-wider text-[#64748B] uppercase sm:block dark:text-slate-300">
               Banque numérique
             </span>
           </span>
         </button>
 
-        <nav className="hidden items-center gap-7 text-sm font-medium text-[#64748B] lg:flex dark:text-slate-300">
+        <nav className="hidden items-center gap-6 text-sm font-medium text-[#64748B] lg:flex dark:text-slate-300">
           <button
             type="button"
             onClick={() => onNavigate('home', 'services')}
             className="whitespace-nowrap hover:text-[#0B1F3A] dark:hover:text-white"
           >
             Services
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('home', 'financements')}
+            className="whitespace-nowrap hover:text-[#0B1F3A] dark:hover:text-white"
+          >
+            Financements
           </button>
           <button
             type="button"
@@ -86,13 +93,13 @@ export function PublicTopBar({ currentView, onNavigate }: PublicTopBarProps) {
           </button>
         </nav>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
           <LanguageSelector />
           <button
             type="button"
             onClick={toggleDarkMode}
             aria-label={darkMode ? 'Activer le thème clair' : 'Activer le thème sombre'}
-            className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-700 dark:bg-[#142D4E] dark:text-white"
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-[#0B1F3A] hover:bg-[#F4F6F9] sm:h-10 sm:w-10 dark:border-slate-700 dark:bg-[#142D4E] dark:text-white"
           >
             {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
@@ -110,7 +117,7 @@ export function PublicTopBar({ currentView, onNavigate }: PublicTopBarProps) {
           <button
             type="button"
             onClick={() => onNavigate(currentView === 'register' ? 'login' : 'register')}
-            className="rounded-lg bg-[#0B1F3A] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#142D4E] whitespace-nowrap dark:bg-white dark:text-[#0B1F3A]"
+            className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 sm:px-4 sm:py-2.5 whitespace-nowrap"
           >
             {currentView === 'register' ? 'Se connecter' : 'Ouvrir un compte'}
           </button>
@@ -141,12 +148,30 @@ export function PublicFooter({
   return (
     <>
       <footer className="border-t border-slate-200 bg-[#F4F6F9] text-[#0B1F3A] dark:border-slate-800 dark:bg-[#0B1F3A] dark:text-slate-200">
-        <div className="mx-auto max-w-7xl px-6 py-12">
+        <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6">
           <div className="grid grid-cols-1 gap-10 md:grid-cols-2 lg:grid-cols-4">
             {/* Column 1: Institutional overview */}
             <div className="space-y-3">
-              <div className="font-display text-base font-bold tracking-tight text-[#0B1F3A] dark:text-white">
-                ADOCREDIT BANK
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#0B1F3A] text-white dark:bg-white dark:text-[#0B1F3A]">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path
+                      d="M3 20H21M5 17V10M9.5 17V10M14.5 17V10M19 17V10M12 4L3 8.5H21L12 4Z"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </span>
+                <div>
+                  <div className="font-display text-base font-bold tracking-tight text-[#0B1F3A] dark:text-white">
+                    ADOCREDIT BANK
+                  </div>
+                  <div className="text-[10px] font-medium tracking-wider text-[#64748B] uppercase dark:text-slate-300">
+                    Banque numérique
+                  </div>
+                </div>
               </div>
               <p className="text-xs leading-relaxed text-[#64748B] dark:text-slate-300">
                 Banque numérique internationale offrant une gestion centralisée des comptes
