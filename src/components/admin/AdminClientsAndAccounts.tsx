@@ -106,6 +106,9 @@ export function AdminClientsView({
 
   const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
   const [decisionLoadingId, setDecisionLoadingId] = useState<string | null>(null);
+  const [dossierLoadingId, setDossierLoadingId] = useState<string | null>(null);
+  const [statusLoadingId, setStatusLoadingId] = useState<string | null>(null);
+  const [createLoading, setCreateLoading] = useState(false);
   const [kycPreview, setKycPreview] = useState<{
     title: string;
     url: string;
@@ -157,6 +160,8 @@ export function AdminClientsView({
   };
 
   const openDossier = async (id: string) => {
+    setFeedback('');
+    setDossierLoadingId(id);
     try {
       const res = await apiRequest<NonNullable<typeof selectedDossier>>(`/api/admin/clients/${id}`);
       setSelectedDossier(res);
@@ -167,6 +172,8 @@ export function AdminClientsView({
       setConfirmIdentifierAcc(null);
     } catch (err: any) {
       setFeedback(err.message || 'Impossible de charger le dossier du client.');
+    } finally {
+      setDossierLoadingId(null);
     }
   };
 
@@ -237,6 +244,7 @@ export function AdminClientsView({
     status: 'active' | 'inactive' | 'suspended' | 'disabled' | 'rejected'
   ) => {
     setFeedback('');
+    setStatusLoadingId(`${id}:${status}`);
     try {
       await apiRequest(`/api/admin/clients/${id}`, {
         method: 'PATCH',
@@ -249,10 +257,16 @@ export function AdminClientsView({
       setFeedback(
         status === 'active'
           ? 'Compte client activé avec succès.'
+          : status === 'inactive'
+          ? 'Compte client passé en statut inactif avec succès.'
+          : status === 'suspended'
+          ? 'Compte client suspendu avec succès.'
           : 'Statut du client mis à jour.'
       );
     } catch (err: any) {
-      setFeedback(err.message);
+      setFeedback(err.message || 'Impossible de modifier le statut du client.');
+    } finally {
+      setStatusLoadingId(null);
     }
   };
 
@@ -309,7 +323,7 @@ export function AdminClientsView({
     setFeedback('');
     const normalized = normalizeCustomAccountIdentifier(newIdentifierInput);
     if (!isValidCustomAccountIdentifier(normalized)) {
-      setFeedback('Format invalide : saisissez exactement FR76 suivi de 19 chiffres (23 caractères au total).');
+      setFeedback('Format invalide : saisissez exactement FR76 suivi de 17 chiffres (21 caractères au total).');
       return;
     }
     if (normalized === acc.ibanSim) {
@@ -359,6 +373,7 @@ export function AdminClientsView({
       setFeedback('Le code PIN du client doit contenir exactement 6 chiffres.');
       return;
     }
+    setCreateLoading(true);
     try {
       await apiRequest('/api/admin/clients', {
         method: 'POST',
@@ -384,7 +399,9 @@ export function AdminClientsView({
       await onRefresh();
       setFeedback('Compte client créé avec un solde initial de 0,00 (statut Approuvé · Inactif jusqu’à activation).');
     } catch (err: any) {
-      setFeedback(err.message);
+      setFeedback(err.message || 'Impossible de créer le client.');
+    } finally {
+      setCreateLoading(false);
     }
   };
 
@@ -412,8 +429,16 @@ export function AdminClientsView({
       </div>
 
       {feedback && (
-        <div className="rounded-lg border border-slate-300 bg-[#F4F6F9] px-4 py-3 text-sm text-[#0B1F3A] dark:border-slate-700 dark:bg-[#142D4E] dark:text-white">
-          {feedback}
+        <div className="sticky top-2 z-30 flex items-center justify-between gap-3 rounded-lg border border-slate-300 bg-[#F4F6F9] px-4 py-3 text-xs font-medium text-[#0B1F3A] shadow-sm sm:text-sm dark:border-slate-700 dark:bg-[#142D4E] dark:text-white">
+          <span>{feedback}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback('')}
+            aria-label="Fermer la notification"
+            className="shrink-0 rounded p-1 hover:bg-slate-200 dark:hover:bg-slate-700"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
@@ -516,9 +541,10 @@ export function AdminClientsView({
           />
           <button
             type="submit"
-            className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 sm:col-span-4"
+            disabled={createLoading}
+            className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 sm:col-span-4"
           >
-            Créer le client (solde 0,00 — statut Inactif)
+            {createLoading ? 'Création en cours...' : 'Créer le client (solde 0,00 — statut Inactif)'}
           </button>
         </form>
       )}
@@ -693,7 +719,7 @@ export function AdminClientsView({
                         onChange={(e) =>
                           setDecisionNotes((prev) => ({ ...prev, [c.id]: e.target.value }))
                         }
-                        className="min-w-[200px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-[#0B1F3A]"
+                        className="w-full min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs sm:min-w-[200px] dark:border-slate-700 dark:bg-[#0B1F3A]"
                       />
                       <button
                         type="button"
@@ -792,7 +818,115 @@ export function AdminClientsView({
         </select>
       </div>
 
-      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+      {/* Mobile stacked cards for Clients */}
+      <div className="space-y-3 md:hidden">
+        {filtered.length === 0 ? (
+          <div className="rounded-lg border border-slate-200 bg-white p-6 text-center text-xs text-[#64748B] dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+            Aucun client trouvé.
+          </div>
+        ) : (
+          filtered.map((c) => {
+            const isDossierLoading = dossierLoadingId === c.id;
+            const isStatusBusy = statusLoadingId?.startsWith(`${c.id}:`) || decisionLoadingId === c.id;
+            return (
+              <div
+                key={c.id}
+                className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="truncate font-semibold text-[#0B1F3A] dark:text-white">
+                      {c.firstName} {c.lastName}
+                    </div>
+                    <div className="truncate text-xs text-[#64748B]">{c.email}</div>
+                    <div className="mt-1 font-mono-tabular text-[11px] font-semibold text-[#64748B]">
+                      {c.clientCode}
+                    </div>
+                  </div>
+                  <div className="shrink-0">
+                    <StatusText status={c.status} />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-y border-slate-100 py-2 text-xs dark:border-slate-800">
+                  <span>
+                    {c.country} · <span className="font-semibold">{c.preferredCurrency}</span>
+                  </span>
+                  <span className="font-mono-tabular text-[#64748B]">
+                    {c.accountsCount ?? 0} compte(s) · {c.cardsCount ?? 0} carte(s)
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={isDossierLoading}
+                    onClick={() => openDossier(c.id)}
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-[#F4F6F9] disabled:opacity-60 dark:border-slate-700"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    <span>{isDossierLoading ? 'Ouverture...' : 'Dossier'}</span>
+                  </button>
+                  {canWrite && c.status === 'pending_approval' && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isStatusBusy}
+                        onClick={() => handleRegistrationDecision(c.id, 'approve')}
+                        className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                      >
+                        Approuver
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isStatusBusy}
+                        onClick={() => handleRegistrationDecision(c.id, 'reject')}
+                        className="rounded bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                      >
+                        Refuser
+                      </button>
+                    </>
+                  )}
+                  {canWrite && c.status === 'active' && (
+                    <button
+                      type="button"
+                      disabled={isStatusBusy}
+                      onClick={() => handleStatusChange(c.id, 'inactive')}
+                      className="rounded bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                    >
+                      {statusLoadingId === `${c.id}:inactive` ? 'Traitement...' : 'Inactiver'}
+                    </button>
+                  )}
+                  {canWrite && c.status !== 'suspended' && c.status !== 'rejected' && (
+                    <button
+                      type="button"
+                      disabled={isStatusBusy}
+                      onClick={() => handleStatusChange(c.id, 'suspended')}
+                      className="rounded bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                    >
+                      {statusLoadingId === `${c.id}:suspended` ? 'Traitement...' : 'Suspendre'}
+                    </button>
+                  )}
+                  {canWrite &&
+                    (c.status === 'inactive' || c.status === 'suspended' || c.status === 'disabled') && (
+                      <button
+                        type="button"
+                        disabled={isStatusBusy}
+                        onClick={() => handleStatusChange(c.id, 'active')}
+                        className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                      >
+                        {statusLoadingId === `${c.id}:active` ? 'Activation...' : 'Activer'}
+                      </button>
+                    )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Desktop table for Clients */}
+      <div className="hidden overflow-x-auto rounded-lg border border-slate-200 bg-white md:block dark:border-slate-800 dark:bg-[#0B1F3A]/40">
         <table className="w-full min-w-[680px] text-left text-sm">
           <thead className="border-b border-slate-200 bg-[#F4F6F9] text-xs text-[#64748B] dark:border-slate-800 dark:bg-[#0B1F3A]">
             <tr>
@@ -805,86 +939,96 @@ export function AdminClientsView({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {filtered.map((c) => (
-              <tr key={c.id} className="hover:bg-[#F4F6F9]/50 dark:hover:bg-[#142D4E]/30">
-                <td className="px-4 py-3 font-mono-tabular text-xs font-semibold text-[#64748B]">
-                  {c.clientCode}
-                </td>
-                <td className="px-4 py-3">
-                  <div className="font-semibold text-[#0B1F3A] dark:text-white">
-                    {c.firstName} {c.lastName}
-                  </div>
-                  <div className="text-xs text-[#64748B]">{c.email}</div>
-                </td>
-                <td className="px-4 py-3 text-xs">
-                  {c.country} · <span className="font-semibold">{c.preferredCurrency}</span>
-                </td>
-                <td className="px-4 py-3 font-mono-tabular text-xs">
-                  {c.accountsCount ?? 0} compte(s) · {c.cardsCount ?? 0} carte(s)
-                </td>
-                <td className="px-4 py-3">
-                  <StatusText status={c.status} />
-                </td>
-                <td className="px-4 py-3 text-right">
-                  <div className="inline-flex flex-wrap justify-end gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => openDossier(c.id)}
-                      className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
-                    >
-                      <Eye className="h-3.5 w-3.5" />
-                      <span>Dossier</span>
-                    </button>
-                    {canWrite && c.status === 'pending_approval' && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => handleRegistrationDecision(c.id, 'approve')}
-                          className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
-                        >
-                          Approuver
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRegistrationDecision(c.id, 'reject')}
-                          className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
-                        >
-                          Refuser
-                        </button>
-                      </>
-                    )}
-                    {canWrite && c.status === 'active' && (
+            {filtered.map((c) => {
+              const isDossierLoading = dossierLoadingId === c.id;
+              const isStatusBusy = statusLoadingId?.startsWith(`${c.id}:`) || decisionLoadingId === c.id;
+              return (
+                <tr key={c.id} className="hover:bg-[#F4F6F9]/50 dark:hover:bg-[#142D4E]/30">
+                  <td className="px-4 py-3 font-mono-tabular text-xs font-semibold text-[#64748B]">
+                    {c.clientCode}
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="font-semibold text-[#0B1F3A] dark:text-white">
+                      {c.firstName} {c.lastName}
+                    </div>
+                    <div className="text-xs text-[#64748B]">{c.email}</div>
+                  </td>
+                  <td className="px-4 py-3 text-xs">
+                    {c.country} · <span className="font-semibold">{c.preferredCurrency}</span>
+                  </td>
+                  <td className="px-4 py-3 font-mono-tabular text-xs">
+                    {c.accountsCount ?? 0} compte(s) · {c.cardsCount ?? 0} carte(s)
+                  </td>
+                  <td className="px-4 py-3">
+                    <StatusText status={c.status} />
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    <div className="inline-flex flex-wrap justify-end gap-1.5">
                       <button
                         type="button"
-                        onClick={() => handleStatusChange(c.id, 'inactive')}
-                        className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
+                        disabled={isDossierLoading}
+                        onClick={() => openDossier(c.id)}
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-[#F4F6F9] disabled:opacity-60 dark:border-slate-700"
                       >
-                        Désactiver
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>{isDossierLoading ? '...' : 'Dossier'}</span>
                       </button>
-                    )}
-                    {canWrite && c.status !== 'suspended' && c.status !== 'rejected' && (
-                      <button
-                        type="button"
-                        onClick={() => handleStatusChange(c.id, 'suspended')}
-                        className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
-                      >
-                        Suspendre
-                      </button>
-                    )}
-                    {canWrite &&
-                      (c.status === 'inactive' || c.status === 'suspended' || c.status === 'disabled') && (
+                      {canWrite && c.status === 'pending_approval' && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isStatusBusy}
+                            onClick={() => handleRegistrationDecision(c.id, 'approve')}
+                            className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                          >
+                            Approuver
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isStatusBusy}
+                            onClick={() => handleRegistrationDecision(c.id, 'reject')}
+                            className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                          >
+                            Refuser
+                          </button>
+                        </>
+                      )}
+                      {canWrite && c.status === 'active' && (
                         <button
                           type="button"
-                          onClick={() => handleStatusChange(c.id, 'active')}
-                          className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
+                          disabled={isStatusBusy}
+                          onClick={() => handleStatusChange(c.id, 'inactive')}
+                          className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
                         >
-                          Activer
+                          {statusLoadingId === `${c.id}:inactive` ? '...' : 'Inactiver'}
                         </button>
                       )}
-                  </div>
-                </td>
-              </tr>
-            ))}
+                      {canWrite && c.status !== 'suspended' && c.status !== 'rejected' && (
+                        <button
+                          type="button"
+                          disabled={isStatusBusy}
+                          onClick={() => handleStatusChange(c.id, 'suspended')}
+                          className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                        >
+                          {statusLoadingId === `${c.id}:suspended` ? '...' : 'Suspendre'}
+                        </button>
+                      )}
+                      {canWrite &&
+                        (c.status === 'inactive' || c.status === 'suspended' || c.status === 'disabled') && (
+                          <button
+                            type="button"
+                            disabled={isStatusBusy}
+                            onClick={() => handleStatusChange(c.id, 'active')}
+                            className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                          >
+                            {statusLoadingId === `${c.id}:active` ? '...' : 'Activer'}
+                          </button>
+                        )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -1125,8 +1269,9 @@ export function AdminClientsView({
                     selectedDossier.client.status === 'disabled') && (
                     <button
                       type="button"
+                      disabled={statusLoadingId !== null}
                       onClick={() => handleStatusChange(selectedDossier.client.id, 'active')}
-                      className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                      className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
                     >
                       Activer le compte
                     </button>
@@ -1134,18 +1279,20 @@ export function AdminClientsView({
                   {selectedDossier.client.status === 'active' && (
                     <button
                       type="button"
+                      disabled={statusLoadingId !== null}
                       onClick={() => handleStatusChange(selectedDossier.client.id, 'inactive')}
-                      className="rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+                      className="rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
                     >
-                      Désactiver le compte
+                      Inactiver le compte
                     </button>
                   )}
                   {selectedDossier.client.status !== 'suspended' &&
                     selectedDossier.client.status !== 'rejected' && (
                       <button
                         type="button"
+                        disabled={statusLoadingId !== null}
                         onClick={() => handleStatusChange(selectedDossier.client.id, 'suspended')}
-                        className="rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+                        className="rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
                       >
                         Suspendre
                       </button>
@@ -1163,7 +1310,7 @@ export function AdminClientsView({
                 </h4>
               </div>
               <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
-                Les codes CAT, COT, IMPÔT et CFT ne sont jamais visibles par le client. L’identifiant personnalisé (<span className="font-mono-tabular font-semibold">FR76</span> + 19 chiffres) est un identifiant fictif interne et non un IBAN officiel.
+                Les codes CAT, COT, IMPÔT et CFT ne sont jamais visibles par le client. L’identifiant personnalisé (<span className="font-mono-tabular font-semibold">FR76</span> + 17 chiffres) est un identifiant fictif interne et non un IBAN officiel.
               </div>
 
               <div className="space-y-4">
@@ -1242,7 +1389,7 @@ export function AdminClientsView({
                           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                             <div className="sm:col-span-2">
                               <label className="mb-1 block text-[11px] font-semibold">
-                                Nouvel identifiant (FR76 + 19 chiffres)
+                                Nouvel identifiant (FR76 + 17 chiffres)
                               </label>
                               <input
                                 type="text"
@@ -1251,8 +1398,8 @@ export function AdminClientsView({
                                 onChange={(e) =>
                                   setNewIdentifierInput(normalizeCustomAccountIdentifier(e.target.value))
                                 }
-                                placeholder="FR760000000000000000000"
-                                maxLength={23}
+                                placeholder="FR7600000000000000000"
+                                maxLength={21}
                                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono-tabular text-xs dark:border-slate-700 dark:bg-[#060F1D]"
                               />
                             </div>
@@ -1658,6 +1805,9 @@ export function AdminAccountsView({
   const [identifierHistory, setIdentifierHistory] = useState<AdminActionEntry[]>([]);
   const [copiedId, setCopiedId] = useState('');
   const [feedback, setFeedback] = useState('');
+  const [statusLoadingId, setStatusLoadingId] = useState<string | null>(null);
+  const [createLoading, setCreateLoading] = useState(false);
+  const [adjustLoading, setAdjustLoading] = useState(false);
 
   const loadIdentifierHistory = () => {
     apiRequest<{ history: AdminActionEntry[] }>('/api/admin/accounts/identifier-history')
@@ -1693,6 +1843,7 @@ export function AdminAccountsView({
   const handleCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback('');
+    setCreateLoading(true);
     try {
       await apiRequest('/api/admin/accounts', {
         method: 'POST',
@@ -1701,12 +1852,15 @@ export function AdminAccountsView({
       await onRefresh();
       setFeedback('Compte créé pour le client avec identifiant personnalisé FR76 automatique.');
     } catch (err: any) {
-      setFeedback(err.message);
+      setFeedback(err.message || 'Impossible de créer le compte.');
+    } finally {
+      setCreateLoading(false);
     }
   };
 
   const handleStatusChange = async (id: string, status: AccountStatus) => {
     setFeedback('');
+    setStatusLoadingId(`${id}:${status}`);
     try {
       await apiRequest(`/api/admin/accounts/${id}`, {
         method: 'PATCH',
@@ -1716,10 +1870,16 @@ export function AdminAccountsView({
       setFeedback(
         status === 'active'
           ? 'Compte activé avec succès.'
+          : status === 'inactive'
+          ? 'Compte passé en statut inactif avec succès.'
+          : status === 'suspended'
+          ? 'Compte suspendu avec succès.'
           : 'Statut du compte mis à jour.'
       );
     } catch (err: any) {
       setFeedback(err.message || 'Impossible de modifier le statut du compte.');
+    } finally {
+      setStatusLoadingId(null);
     }
   };
 
@@ -1727,6 +1887,7 @@ export function AdminAccountsView({
     e.preventDefault();
     if (!adjustAccId) return;
     setFeedback('');
+    setAdjustLoading(true);
     try {
       await apiRequest(`/api/admin/accounts/${adjustAccId}/adjust-balance`, {
         method: 'POST',
@@ -1737,7 +1898,9 @@ export function AdminAccountsView({
       await onRefresh();
       setFeedback('Régularisation administrative du solde enregistrée et journalisée.');
     } catch (err: any) {
-      setFeedback(err.message);
+      setFeedback(err.message || 'Impossible d’ajuster le solde.');
+    } finally {
+      setAdjustLoading(false);
     }
   };
 
@@ -1755,7 +1918,7 @@ export function AdminAccountsView({
     setFeedback('');
     const normalized = normalizeCustomAccountIdentifier(newIdentifier);
     if (!isValidCustomAccountIdentifier(normalized)) {
-      setFeedback('Format invalide : l’identifiant doit commencer par FR76 suivi exactement de 19 chiffres.');
+      setFeedback('Format invalide : l’identifiant doit commencer par FR76 suivi exactement de 17 chiffres.');
       return;
     }
     if (normalized === editingIdentifierAccount.ibanSim) {
@@ -1808,13 +1971,21 @@ export function AdminAccountsView({
       <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
         <span>
-          Information importante : l’identifiant personnalisé (<span className="font-mono-tabular font-semibold">FR76</span> suivi de 19 chiffres) est un identifiant fictif propre à la plateforme ADOCREDIT BANK. Il ne s’agit pas d’un IBAN français officiel utilisable pour recevoir ou envoyer de véritables virements bancaires interbancaires.
+          Information importante : l’identifiant personnalisé (<span className="font-mono-tabular font-semibold">FR76</span> suivi de 17 chiffres) est un identifiant fictif propre à la plateforme ADOCREDIT BANK. Il ne s’agit pas d’un IBAN français officiel utilisable pour recevoir ou envoyer de véritables virements bancaires interbancaires.
         </span>
       </div>
 
       {feedback && (
-        <div className="rounded-lg border border-slate-300 bg-[#F4F6F9] px-4 py-3 text-sm text-[#0B1F3A] dark:border-slate-700 dark:bg-[#142D4E] dark:text-white">
-          {feedback}
+        <div className="sticky top-2 z-30 flex items-center justify-between gap-3 rounded-lg border border-slate-300 bg-[#F4F6F9] px-4 py-3 text-xs font-medium text-[#0B1F3A] shadow-sm sm:text-sm dark:border-slate-700 dark:bg-[#142D4E] dark:text-white">
+          <span>{feedback}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback('')}
+            aria-label="Fermer la notification"
+            className="shrink-0 rounded p-1 hover:bg-slate-200 dark:hover:bg-slate-700"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
@@ -1865,9 +2036,10 @@ export function AdminAccountsView({
           />
           <button
             type="submit"
-            className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+            disabled={createLoading}
+            className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
           >
-            Ouvrir le compte
+            {createLoading ? 'Création...' : 'Ouvrir le compte'}
           </button>
         </form>
       )}
@@ -1906,9 +2078,10 @@ export function AdminAccountsView({
           <div className="flex gap-2">
             <button
               type="submit"
-              className="flex-1 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+              disabled={adjustLoading}
+              className="flex-1 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
             >
-              Appliquer
+              {adjustLoading ? 'Application...' : 'Appliquer'}
             </button>
             <button
               type="button"
@@ -1948,16 +2121,16 @@ export function AdminAccountsView({
             <form onSubmit={handlePrepareIdentifierConfirmation} className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
                 <label className="mb-1 block text-xs font-semibold">
-                  Nouvel identifiant (FR76 + 19 chiffres)
+                  Nouvel identifiant (FR76 + 17 chiffres)
                 </label>
                 <input
                   type="text"
                   required
-                  maxLength={23}
+                  maxLength={21}
                   data-no-translate="true"
                   value={newIdentifier}
                   onChange={(e) => setNewIdentifier(normalizeCustomAccountIdentifier(e.target.value))}
-                  placeholder="FR760000000000000000000"
+                  placeholder="FR7600000000000000000"
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-tabular text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
                 />
               </div>
@@ -2041,7 +2214,110 @@ export function AdminAccountsView({
         />
       </div>
 
-      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+      {/* Mobile stacked cards for Accounts */}
+      <div className="space-y-3 md:hidden">
+        {filteredAccounts.length === 0 ? (
+          <div className="rounded-lg border border-slate-200 bg-white p-6 text-center text-xs text-[#64748B] dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+            Aucun compte trouvé.
+          </div>
+        ) : (
+          filteredAccounts.map((a) => {
+            const isBusy = statusLoadingId?.startsWith(`${a.id}:`);
+            return (
+              <div
+                key={a.id}
+                className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-medium text-[#64748B]">{a.ownerLabel}</div>
+                    <div className="font-semibold text-[#0B1F3A] dark:text-white">{a.label}</div>
+                    <div className="font-mono-tabular text-[11px] text-[#64748B]">{a.accountNumber}</div>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <StatusText status={a.status} />
+                    <div className="mt-1 font-mono-tabular text-sm font-bold text-[#0B1F3A] dark:text-white">
+                      {formatMoney(a.availableBalanceCents, a.currency)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded border border-slate-100 bg-[#F4F6F9]/70 p-2.5 text-xs dark:border-slate-800 dark:bg-[#060F1D]/60">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      data-no-translate="true"
+                      className="break-all font-mono-tabular text-[11px] font-semibold text-[#0B1F3A] dark:text-slate-200"
+                    >
+                      {a.ibanSim}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(a.ibanSim, a.id)}
+                      className="shrink-0 rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-medium hover:bg-[#F4F6F9] dark:border-slate-700 dark:bg-[#0B1F3A]"
+                    >
+                      {copiedId === a.id ? 'Copié !' : 'Copier'}
+                    </button>
+                  </div>
+                  <div className="mt-1 text-[11px] text-[#64748B]">
+                    Type : {ACCOUNT_TYPE_LABELS[a.accountType]}
+                  </div>
+                </div>
+
+                {canWrite && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openIdentifierEditor(a)}
+                      className="rounded border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
+                    >
+                      Modifier identifiant
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAdjustAccId(a.id)}
+                      className="rounded border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
+                    >
+                      Ajuster solde
+                    </button>
+                    {a.status === 'active' ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleStatusChange(a.id, 'inactive')}
+                          className="rounded bg-red-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                        >
+                          {statusLoadingId === `${a.id}:inactive` ? '...' : 'Inactiver'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleStatusChange(a.id, 'suspended')}
+                          className="rounded bg-red-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                        >
+                          {statusLoadingId === `${a.id}:suspended` ? '...' : 'Suspendre'}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleStatusChange(a.id, 'active')}
+                        className="rounded bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                      >
+                        {statusLoadingId === `${a.id}:active` ? '...' : 'Activer'}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Desktop table for Accounts */}
+      <div className="hidden overflow-x-auto rounded-lg border border-slate-200 bg-white md:block dark:border-slate-800 dark:bg-[#0B1F3A]/40">
         <table className="w-full min-w-[800px] text-left text-sm">
           <thead className="border-b border-slate-200 bg-[#F4F6F9] text-xs text-[#64748B] dark:border-slate-800 dark:bg-[#0B1F3A]">
             <tr>
@@ -2054,83 +2330,89 @@ export function AdminAccountsView({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {filteredAccounts.map((a) => (
-              <tr key={a.id}>
-                <td className="px-4 py-3 text-xs font-medium">{a.ownerLabel}</td>
-                <td className="px-4 py-3">
-                  <div className="font-semibold text-[#0B1F3A] dark:text-white">{a.label}</div>
-                  <div className="font-mono-tabular text-xs text-[#64748B]">{a.accountNumber}</div>
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                    <span
-                      data-no-translate="true"
-                      className="font-mono-tabular text-xs font-semibold text-[#0B1F3A] dark:text-slate-200"
-                    >
-                      {a.ibanSim}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(a.ibanSim, a.id)}
-                      className="rounded border border-slate-300 px-1.5 py-0.5 text-[10px] font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
-                    >
-                      {copiedId === a.id ? 'Copié !' : 'Copier'}
-                    </button>
-                  </div>
-                </td>
-                <td className="px-4 py-3 text-xs">{ACCOUNT_TYPE_LABELS[a.accountType]}</td>
-                <td className="px-4 py-3 text-right font-mono-tabular font-semibold">
-                  {formatMoney(a.availableBalanceCents, a.currency)}
-                </td>
-                <td className="px-4 py-3">
-                  <StatusText status={a.status} />
-                </td>
-                <td className="px-4 py-3 text-right">
-                  {canWrite && (
-                    <div className="inline-flex flex-wrap justify-end gap-1.5">
+            {filteredAccounts.map((a) => {
+              const isBusy = statusLoadingId?.startsWith(`${a.id}:`);
+              return (
+                <tr key={a.id}>
+                  <td className="px-4 py-3 text-xs font-medium">{a.ownerLabel}</td>
+                  <td className="px-4 py-3">
+                    <div className="font-semibold text-[#0B1F3A] dark:text-white">{a.label}</div>
+                    <div className="font-mono-tabular text-xs text-[#64748B]">{a.accountNumber}</div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      <span
+                        data-no-translate="true"
+                        className="font-mono-tabular text-xs font-semibold text-[#0B1F3A] dark:text-slate-200"
+                      >
+                        {a.ibanSim}
+                      </span>
                       <button
                         type="button"
-                        onClick={() => openIdentifierEditor(a)}
-                        className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
+                        onClick={() => handleCopy(a.ibanSim, a.id)}
+                        className="rounded border border-slate-300 px-1.5 py-0.5 text-[10px] font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
                       >
-                        Modifier identifiant
+                        {copiedId === a.id ? 'Copié !' : 'Copier'}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setAdjustAccId(a.id)}
-                        className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
-                      >
-                        Ajuster solde
-                      </button>
-                      {a.status === 'active' ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleStatusChange(a.id, 'inactive')}
-                            className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
-                          >
-                            Désactiver
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleStatusChange(a.id, 'suspended')}
-                            className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
-                          >
-                            Suspendre
-                          </button>
-                        </>
-                      ) : (
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 text-xs">{ACCOUNT_TYPE_LABELS[a.accountType]}</td>
+                  <td className="px-4 py-3 text-right font-mono-tabular font-semibold">
+                    {formatMoney(a.availableBalanceCents, a.currency)}
+                  </td>
+                  <td className="px-4 py-3">
+                    <StatusText status={a.status} />
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    {canWrite && (
+                      <div className="inline-flex flex-wrap justify-end gap-1.5">
                         <button
                           type="button"
-                          onClick={() => handleStatusChange(a.id, 'active')}
-                          className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
+                          onClick={() => openIdentifierEditor(a)}
+                          className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
                         >
-                          Activer
+                          Modifier identifiant
                         </button>
-                      )}
-                    </div>
-                  )}
-                </td>
-              </tr>
-            ))}
+                        <button
+                          type="button"
+                          onClick={() => setAdjustAccId(a.id)}
+                          className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
+                        >
+                          Ajuster solde
+                        </button>
+                        {a.status === 'active' ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleStatusChange(a.id, 'inactive')}
+                              className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                            >
+                              {statusLoadingId === `${a.id}:inactive` ? '...' : 'Inactiver'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleStatusChange(a.id, 'suspended')}
+                              className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                            >
+                              {statusLoadingId === `${a.id}:suspended` ? '...' : 'Suspendre'}
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleStatusChange(a.id, 'active')}
+                            className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                          >
+                            {statusLoadingId === `${a.id}:active` ? '...' : 'Activer'}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

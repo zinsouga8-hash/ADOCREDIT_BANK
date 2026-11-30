@@ -211,7 +211,7 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
   };
 
   return (
-    <div className="flex min-h-screen overflow-x-hidden bg-white text-[#0B1F3A] dark:bg-[#060F1D] dark:text-slate-100">
+    <div className="flex min-h-screen w-full max-w-full overflow-x-hidden bg-white text-[#0B1F3A] dark:bg-[#060F1D] dark:text-slate-100">
       {/* Desktop Navy Sidebar */}
       <aside className="hidden w-64 shrink-0 flex-col bg-[#0B1F3A] text-white lg:flex">
         <div className="border-b border-white/10 px-6 py-5">
@@ -278,7 +278,7 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <div className="fixed inset-0 bg-black/50" onClick={() => setMobileMenuOpen(false)} />
-          <aside className="relative z-10 flex w-72 flex-col bg-[#0B1F3A] text-white">
+          <aside className="relative z-10 flex w-72 max-w-[85vw] flex-col bg-[#0B1F3A] text-white">
             <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
               <span className="font-display text-base font-bold">ADOCREDIT BANK</span>
               <button type="button" onClick={() => setMobileMenuOpen(false)} aria-label="Fermer le menu">
@@ -303,7 +303,20 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
                 );
               })}
             </nav>
-            <div className="border-t border-white/10 p-3">
+            <div className="space-y-2 border-t border-white/10 p-3 text-xs">
+              {user?.isAdminStaff && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onSwitchToAdmin();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg border border-white/25 px-3 py-2 font-semibold text-white hover:bg-[#142D4E]"
+                >
+                  <Shield className="h-4 w-4" />
+                  <span>Panneau Administration</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={logout}
@@ -365,7 +378,7 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 p-4 sm:p-8">
+        <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 p-3 sm:p-8">
           {loading ? (
             <div className="space-y-4">
               <div className="h-28 animate-pulse rounded-lg bg-slate-200 dark:bg-slate-800" />
@@ -536,39 +549,65 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
                         Aucune transaction enregistrée.
                       </p>
                     ) : (
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-left text-sm">
-                          <thead className="border-b border-slate-200 text-xs text-[#64748B] dark:border-slate-800">
-                            <tr>
-                              <th className="py-2 pr-4 font-medium">Référence</th>
-                              <th className="py-2 pr-4 font-medium">Opération</th>
-                              <th className="py-2 pr-4 font-medium">Statut</th>
-                              <th className="py-2 text-right font-medium">Montant</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                            {transactions.slice(0, 6).map((tx) => (
-                              <tr key={tx.id}>
-                                <td className="py-3 pr-4 font-mono-tabular text-xs text-[#64748B]">
+                      <>
+                        {/* Mobile cards */}
+                        <div className="divide-y divide-slate-100 md:hidden dark:divide-slate-800">
+                          {transactions.slice(0, 6).map((tx) => (
+                            <div key={tx.id} className="space-y-1.5 py-3 text-xs">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono-tabular font-semibold text-[#64748B]">
                                   {tx.reference}
-                                </td>
-                                <td className="py-3 pr-4">
-                                  <div className="font-medium text-[#0B1F3A] dark:text-white">
-                                    {TX_TYPE_LABELS[tx.operationType]}
-                                  </div>
-                                  <div className="text-xs text-[#64748B]">{tx.description}</div>
-                                </td>
-                                <td className="py-3 pr-4">
-                                  <StatusText status={tx.status} />
-                                </td>
-                                <td className="py-3 text-right font-mono-tabular font-semibold">
+                                </span>
+                                <span className="font-mono-tabular font-bold text-[#0B1F3A] dark:text-white">
                                   {formatMoney(tx.amountCents, tx.currency)}
-                                </td>
+                                </span>
+                              </div>
+                              <div className="font-medium text-[#0B1F3A] dark:text-white">
+                                {TX_TYPE_LABELS[tx.operationType]}
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate text-[#64748B]">{tx.description}</span>
+                                <StatusText status={tx.status} />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        {/* Desktop table */}
+                        <div className="hidden overflow-x-auto md:block">
+                          <table className="w-full text-left text-sm">
+                            <thead className="border-b border-slate-200 text-xs text-[#64748B] dark:border-slate-800">
+                              <tr>
+                                <th className="py-2 pr-4 font-medium">Référence</th>
+                                <th className="py-2 pr-4 font-medium">Opération</th>
+                                <th className="py-2 pr-4 font-medium">Statut</th>
+                                <th className="py-2 text-right font-medium">Montant</th>
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                              {transactions.slice(0, 6).map((tx) => (
+                                <tr key={tx.id}>
+                                  <td className="py-3 pr-4 font-mono-tabular text-xs text-[#64748B]">
+                                    {tx.reference}
+                                  </td>
+                                  <td className="py-3 pr-4">
+                                    <div className="font-medium text-[#0B1F3A] dark:text-white">
+                                      {TX_TYPE_LABELS[tx.operationType]}
+                                    </div>
+                                    <div className="text-xs text-[#64748B]">{tx.description}</div>
+                                  </td>
+                                  <td className="py-3 pr-4">
+                                    <StatusText status={tx.status} />
+                                  </td>
+                                  <td className="py-3 text-right font-mono-tabular font-semibold">
+                                    {formatMoney(tx.amountCents, tx.currency)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </>
                     )}
                   </div>
 

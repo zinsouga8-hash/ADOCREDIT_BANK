@@ -305,47 +305,77 @@ export function AccountsView({
               Aucune opération enregistrée sur ce compte pour le moment.
             </p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-200 text-xs text-[#64748B] dark:border-slate-800">
-                  <tr>
-                    <th className="py-2.5 pr-4 font-medium">Référence</th>
-                    <th className="py-2.5 pr-4 font-medium">Date</th>
-                    <th className="py-2.5 pr-4 font-medium">Opération</th>
-                    <th className="py-2.5 pr-4 font-medium">Statut</th>
-                    <th className="py-2.5 text-right font-medium">Montant</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {accountTxs.slice(0, 15).map((tx) => {
-                    const isCredit = tx.toAccountId === selectedAccount.id;
-                    const displayCents = isCredit ? tx.convertedAmountCents : tx.amountCents;
-                    return (
-                      <tr key={tx.id} className="hover:bg-[#F4F6F9]/60 dark:hover:bg-[#142D4E]/40">
-                        <td className="py-3 pr-4 font-mono-tabular text-xs text-[#64748B]">
-                          {tx.reference}
-                        </td>
-                        <td className="py-3 pr-4 font-mono-tabular text-xs text-[#64748B]">
-                          {new Date(tx.createdAt).toLocaleDateString('fr-FR')}
-                        </td>
-                        <td className="py-3 pr-4">
-                          <div className="font-medium text-[#0B1F3A] dark:text-white">
-                            {TX_TYPE_LABELS[tx.operationType]}
-                          </div>
-                          <div className="text-xs text-[#64748B]">{tx.description}</div>
-                        </td>
-                        <td className="py-3 pr-4">
-                          <StatusText status={tx.status} />
-                        </td>
-                        <td className="py-3 text-right font-mono-tabular font-semibold text-[#0B1F3A] dark:text-white">
+            <>
+              {/* Mobile cards */}
+              <div className="divide-y divide-slate-100 md:hidden dark:divide-slate-800">
+                {accountTxs.slice(0, 15).map((tx) => {
+                  const isCredit = tx.toAccountId === selectedAccount.id;
+                  const displayCents = isCredit ? tx.convertedAmountCents : tx.amountCents;
+                  return (
+                    <div key={tx.id} className="space-y-1.5 py-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono-tabular font-semibold text-[#64748B]">
+                          {tx.reference} · {new Date(tx.createdAt).toLocaleDateString('fr-FR')}
+                        </span>
+                        <span className="font-mono-tabular font-bold text-[#0B1F3A] dark:text-white">
                           {isCredit ? '+' : '-'} {formatMoney(displayCents, selectedAccount.currency)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                        </span>
+                      </div>
+                      <div className="font-medium text-[#0B1F3A] dark:text-white">
+                        {TX_TYPE_LABELS[tx.operationType]}
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-[#64748B]">{tx.description}</span>
+                        <StatusText status={tx.status} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop table */}
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-200 text-xs text-[#64748B] dark:border-slate-800">
+                    <tr>
+                      <th className="py-2.5 pr-4 font-medium">Référence</th>
+                      <th className="py-2.5 pr-4 font-medium">Date</th>
+                      <th className="py-2.5 pr-4 font-medium">Opération</th>
+                      <th className="py-2.5 pr-4 font-medium">Statut</th>
+                      <th className="py-2.5 text-right font-medium">Montant</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {accountTxs.slice(0, 15).map((tx) => {
+                      const isCredit = tx.toAccountId === selectedAccount.id;
+                      const displayCents = isCredit ? tx.convertedAmountCents : tx.amountCents;
+                      return (
+                        <tr key={tx.id} className="hover:bg-[#F4F6F9]/60 dark:hover:bg-[#142D4E]/40">
+                          <td className="py-3 pr-4 font-mono-tabular text-xs text-[#64748B]">
+                            {tx.reference}
+                          </td>
+                          <td className="py-3 pr-4 font-mono-tabular text-xs text-[#64748B]">
+                            {new Date(tx.createdAt).toLocaleDateString('fr-FR')}
+                          </td>
+                          <td className="py-3 pr-4">
+                            <div className="font-medium text-[#0B1F3A] dark:text-white">
+                              {TX_TYPE_LABELS[tx.operationType]}
+                            </div>
+                            <div className="text-xs text-[#64748B]">{tx.description}</div>
+                          </td>
+                          <td className="py-3 pr-4">
+                            <StatusText status={tx.status} />
+                          </td>
+                          <td className="py-3 text-right font-mono-tabular font-semibold text-[#0B1F3A] dark:text-white">
+                            {isCredit ? '+' : '-'} {formatMoney(displayCents, selectedAccount.currency)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
       )}
@@ -778,7 +808,7 @@ export function TransfersView({
         </div>
 
         {/* 4-step workflow indicator */}
-        <div className="flex items-center gap-2 text-xs font-semibold text-[#64748B]">
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#64748B] sm:gap-2 sm:text-xs">
           {[
             { id: 'form', label: '1. Saisie' },
             { id: 'summary', label: '2. Récapitulatif' },
@@ -889,7 +919,7 @@ export function TransfersView({
       {/* STEP 1: FORM */}
       {step === 'form' && (
         <>
-          <div className="flex flex-wrap gap-1 rounded-lg bg-[#F4F6F9] p-1 dark:bg-[#0B1F3A]">
+          <div className="grid grid-cols-1 gap-1 rounded-lg bg-[#F4F6F9] p-1 sm:grid-cols-3 dark:bg-[#0B1F3A]">
             {(
               [
                 ['internal', 'Entre mes comptes'],
@@ -901,7 +931,7 @@ export function TransfersView({
                 key={key}
                 type="button"
                 onClick={() => handleModeChange(key)}
-                className={`flex-1 rounded-md px-3 py-2 text-xs font-semibold whitespace-nowrap ${
+                className={`rounded-md px-3 py-2 text-xs font-semibold ${
                   mode === key
                     ? 'bg-[#0B1F3A] text-white dark:bg-white dark:text-[#0B1F3A]'
                     : 'text-[#64748B] hover:text-[#0B1F3A] dark:text-slate-300'
@@ -914,7 +944,7 @@ export function TransfersView({
 
           <form
             onSubmit={handlePrepareSummary}
-            className="space-y-5 rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
+            className="space-y-5 rounded-lg border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
           >
             <div>
               <label className="mb-1.5 block text-xs font-semibold">Compte émetteur</label>
@@ -1167,7 +1197,7 @@ export function TransfersView({
 
       {/* STEP 2: SUMMARY */}
       {step === 'summary' && fromAcc && (
-        <div className="space-y-5 rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+        <div className="space-y-5 rounded-lg border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
           <div className="border-b border-slate-200 pb-4 dark:border-slate-700">
             <h3 className="font-display text-lg font-bold text-[#0B1F3A] dark:text-white">
               Récapitulatif détaillé du virement
@@ -1178,25 +1208,25 @@ export function TransfersView({
           </div>
 
           <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-[#F4F6F9]/50 text-sm dark:divide-slate-800 dark:border-slate-700 dark:bg-[#0B1F3A]/50">
-            <div className="flex justify-between gap-4 px-4 py-3">
+            <div className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:justify-between sm:gap-4">
               <span className="text-xs text-[#64748B]">Compte émetteur</span>
-              <span className="text-right font-semibold">
+              <span className="font-semibold sm:text-right">
                 {fromAcc.label} ({fromAcc.accountNumber})
               </span>
             </div>
-            <div className="flex justify-between gap-4 px-4 py-3">
+            <div className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:justify-between sm:gap-4">
               <span className="text-xs text-[#64748B]">Bénéficiaire</span>
-              <span className="text-right font-semibold">{summaryRecipientName}</span>
+              <span className="font-semibold sm:text-right">{summaryRecipientName}</span>
             </div>
-            <div className="flex justify-between gap-4 px-4 py-3">
+            <div className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:justify-between sm:gap-4">
               <span className="text-xs text-[#64748B]">Banque bénéficiaire</span>
-              <span className="text-right">
+              <span className="sm:text-right">
                 {summaryBankName} ({summaryBankCountry})
               </span>
             </div>
-            <div className="flex justify-between gap-4 px-4 py-3">
+            <div className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:justify-between sm:gap-4">
               <span className="text-xs text-[#64748B]">IBAN</span>
-              <span className="text-right font-mono-tabular font-semibold">{summaryIban}</span>
+              <span className="break-all font-mono-tabular font-semibold sm:text-right">{summaryIban}</span>
             </div>
             {accountNumber.trim() && (
               <div className="flex justify-between gap-4 px-4 py-3">
@@ -1277,7 +1307,7 @@ export function TransfersView({
       {step === 'auth' && fromAcc && (
         <form
           onSubmit={handleConfirmTransfer}
-          className="space-y-5 rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
+          className="space-y-5 rounded-lg border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
         >
           <div className="flex items-start gap-3 border-b border-slate-200 pb-4 dark:border-slate-700">
             <Lock className="mt-0.5 h-5 w-5 shrink-0 text-[#0B1F3A] dark:text-white" />
@@ -1710,7 +1740,7 @@ export function DepositView({
 
       <form
         onSubmit={handleSubmit}
-        className="space-y-5 rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
+        className="space-y-5 rounded-lg border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
       >
         <div>
           <label className="mb-1.5 block text-xs font-semibold">Compte concerné</label>

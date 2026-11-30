@@ -9,6 +9,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  RefreshCw,
   ShieldAlert,
   Sun,
   Users,
@@ -91,6 +92,8 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
   const { user, logout, darkMode, toggleDarkMode } = useAuth();
   const [tab, setTab] = useState<AdminTab>(readInitialAdminTab);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [adminError, setAdminError] = useState('');
 
   const selectTab = (next: AdminTab) => {
     setTab(next);
@@ -111,48 +114,65 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
   const [recentAudit, setRecentAudit] = useState<AuditLogEntry[]>([]);
 
   const perms = new Set<PermissionCode>(user?.permissions || []);
+  const permsKey = (user?.permissions || []).join(',');
 
   const loadAdminData = useCallback(async () => {
-    const tasks: Promise<any>[] = [
-      apiRequest<{ stats: AdminDashboardStats; recentAudit: AuditLogEntry[] }>('/api/admin/dashboard').then((r) => {
-        setStats(r.stats);
-        setRecentAudit(r.recentAudit);
-      }),
-    ];
-    if (perms.has('clients:read')) {
-      tasks.push(
-        apiRequest<{ clients: UserProfile[] }>('/api/admin/clients').then((r) => setClients(r.clients))
-      );
+    setRefreshing(true);
+    try {
+      const activePerms = new Set<string>(permsKey ? permsKey.split(',') : []);
+      const tasks: Promise<void>[] = [
+        apiRequest<{ stats: AdminDashboardStats; recentAudit: AuditLogEntry[] }>('/api/admin/dashboard').then((r) => {
+          setStats(r.stats);
+          setRecentAudit(r.recentAudit);
+        }),
+      ];
+      if (activePerms.has('clients:read')) {
+        tasks.push(
+          apiRequest<{ clients: UserProfile[] }>('/api/admin/clients').then((r) => setClients(r.clients))
+        );
+      }
+      if (activePerms.has('accounts:read')) {
+        tasks.push(
+          apiRequest<{ accounts: BankAccount[] }>('/api/admin/accounts').then((r) => setAccounts(r.accounts))
+        );
+      }
+      if (activePerms.has('cards:read')) {
+        tasks.push(
+          apiRequest<{ cards: BankCard[] }>('/api/admin/cards').then((r) => setCards(r.cards))
+        );
+      }
+      if (activePerms.has('transactions:read')) {
+        tasks.push(
+          apiRequest<{ transactions: BankTransaction[] }>('/api/admin/transactions').then((r) =>
+            setTransactions(r.transactions)
+          )
+        );
+      }
+      if (activePerms.has('financing:read')) {
+        tasks.push(
+          apiRequest<{ financing: FinancingRequest[] }>('/api/admin/financing').then((r) =>
+            setFinancing(r.financing)
+          )
+        );
+      }
+      const results = await Promise.allSettled(tasks);
+      const firstRejected = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (firstRejected) {
+        const msg =
+          firstRejected.reason instanceof Error
+            ? firstRejected.reason.message
+            : 'Erreur lors de la synchronisation des données administratives.';
+        setAdminError(msg);
+      } else {
+        setAdminError('');
+      }
+    } finally {
+      setRefreshing(false);
     }
-    if (perms.has('accounts:read')) {
-      tasks.push(
-        apiRequest<{ accounts: BankAccount[] }>('/api/admin/accounts').then((r) => setAccounts(r.accounts))
-      );
-    }
-    if (perms.has('cards:read')) {
-      tasks.push(
-        apiRequest<{ cards: BankCard[] }>('/api/admin/cards').then((r) => setCards(r.cards))
-      );
-    }
-    if (perms.has('transactions:read')) {
-      tasks.push(
-        apiRequest<{ transactions: BankTransaction[] }>('/api/admin/transactions').then((r) =>
-          setTransactions(r.transactions)
-        )
-      );
-    }
-    if (perms.has('financing:read')) {
-      tasks.push(
-        apiRequest<{ financing: FinancingRequest[] }>('/api/admin/financing').then((r) =>
-          setFinancing(r.financing)
-        )
-      );
-    }
-    await Promise.allSettled(tasks);
-  }, [user?.id]);
+  }, [user?.id, permsKey]);
 
   useEffect(() => {
-    loadAdminData();
+    void loadAdminData();
     const onFocus = () => {
       void loadAdminData();
     };
@@ -187,7 +207,7 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
   const primaryRoleLabel = user?.roles[0] ? ROLE_LABELS[user.roles[0]] : 'Administration';
 
   return (
-    <div className="flex min-h-screen overflow-x-hidden bg-white text-[#0B1F3A] dark:bg-[#060F1D] dark:text-slate-100">
+    <div className="flex min-h-screen w-full max-w-full overflow-x-hidden bg-white text-[#0B1F3A] dark:bg-[#060F1D] dark:text-slate-100">
       <aside className="hidden w-64 shrink-0 flex-col bg-[#0B1F3A] text-white lg:flex">
         <div className="border-b border-white/10 px-6 py-5">
           <div className="font-display text-lg font-bold tracking-tight">ADOCREDIT BANK</div>
@@ -245,14 +265,14 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
       {mobileOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <div className="fixed inset-0 bg-black/50" onClick={() => setMobileOpen(false)} />
-          <aside className="relative z-10 flex w-72 flex-col bg-[#0B1F3A] text-white">
+          <aside className="relative z-10 flex w-72 max-w-[85vw] flex-col bg-[#0B1F3A] text-white">
             <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
               <span className="font-display font-bold">ADOCREDIT BANK</span>
-              <button type="button" onClick={() => setMobileOpen(false)}>
+              <button type="button" onClick={() => setMobileOpen(false)} aria-label="Fermer le menu">
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <nav className="flex-1 space-y-1 p-3">
+            <nav className="flex-1 space-y-1 overflow-y-auto p-3">
               {navItems
                 .filter((i) => i.visible)
                 .map((item) => {
@@ -262,33 +282,61 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
                       key={item.id}
                       type="button"
                       onClick={() => selectTab(item.id)}
-                      className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm ${
+                      className={`flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm ${
                         tab === item.id ? 'bg-white font-semibold text-[#0B1F3A]' : 'text-slate-200'
                       }`}
                     >
-                      <Icon className="h-4 w-4" />
-                      <span>{item.label}</span>
+                      <span className="flex items-center gap-2.5">
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span>{item.label}</span>
+                      </span>
+                      {item.id === 'clients' && (stats?.pendingRegistrations ?? 0) > 0 && (
+                        <span className="font-mono-tabular text-xs font-bold">
+                          {stats?.pendingRegistrations}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
             </nav>
+            <div className="space-y-2 border-t border-white/10 p-3 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileOpen(false);
+                  onSwitchToClient();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg border border-white/25 px-3 py-2 font-medium text-white hover:bg-[#142D4E]"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                <span>Vue Espace Client</span>
+              </button>
+              <button
+                type="button"
+                onClick={logout}
+                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-slate-200 hover:bg-[#142D4E]"
+              >
+                <LogOut className="h-4 w-4" />
+                <span>Déconnexion</span>
+              </button>
+            </div>
           </aside>
         </div>
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
 
-        <header className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-3 sm:gap-6 sm:px-6 sm:py-3.5 dark:border-slate-800 dark:bg-[#0B1F3A]">
-          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2.5 sm:flex-nowrap sm:gap-6 sm:px-6 sm:py-3.5 dark:border-slate-800 dark:bg-[#0B1F3A]">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
               aria-label="Ouvrir le menu"
-              className="rounded-lg border border-slate-200 p-2 lg:hidden dark:border-slate-700"
+              className="shrink-0 rounded-lg border border-slate-200 p-2 lg:hidden dark:border-slate-700"
             >
               <Menu className="h-4 w-4" />
             </button>
-            <div className="truncate text-xs font-semibold sm:text-sm">
+            <div className="min-w-0 truncate text-xs font-semibold sm:text-sm">
               <span className="hidden sm:inline">Administration ADOCREDIT BANK / </span>
               {navItems.find((i) => i.id === tab)?.label}
             </div>
@@ -302,31 +350,47 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
             <span className="font-semibold text-[#0B1F3A] dark:text-white">{primaryRoleLabel}</span>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <LanguageSelector compact />
             <button
               type="button"
               onClick={toggleDarkMode}
               aria-label="Basculer le thème"
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700"
             >
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
             <button
               type="button"
-              onClick={loadAdminData}
-              className="rounded-lg bg-[#0B1F3A] px-2.5 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] sm:px-3.5 dark:bg-white dark:text-[#0B1F3A]"
+              disabled={refreshing}
+              onClick={() => void loadAdminData()}
+              aria-label="Actualiser les données"
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#0B1F3A] px-2.5 text-xs font-semibold text-white hover:bg-[#142D4E] disabled:opacity-60 sm:px-3.5 dark:bg-white dark:text-[#0B1F3A]"
             >
-              Actualiser
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Actualiser</span>
             </button>
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 p-4 sm:p-8">
+        <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 p-3 sm:p-8">
+          {adminError && (
+            <div className="mb-6 flex items-center justify-between gap-3 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-xs font-medium text-red-900 dark:border-red-800 dark:bg-red-950/40 dark:text-red-100">
+              <span>{adminError}</span>
+              <button
+                type="button"
+                onClick={() => void loadAdminData()}
+                className="shrink-0 rounded bg-red-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-red-700"
+              >
+                Réessayer
+              </button>
+            </div>
+          )}
+
           {tab === 'dashboard' && stats && (
-            <div className="space-y-8">
+            <div className="space-y-6 sm:space-y-8">
               <div>
-                <h1 className="font-display text-2xl font-bold">
+                <h1 className="font-display text-xl font-bold sm:text-2xl">
                   Tableau de bord de gouvernance
                 </h1>
                 <p className="text-sm text-[#64748B]">
@@ -335,8 +399,8 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
               </div>
 
               {stats.pendingRegistrations > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#0B1F3A]/30 bg-[#F4F6F9] px-5 py-4 dark:border-slate-700 dark:bg-[#0B1F3A]">
-                  <div>
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#0B1F3A]/30 bg-[#F4F6F9] px-4 py-4 sm:px-5 dark:border-slate-700 dark:bg-[#0B1F3A]">
+                  <div className="min-w-0">
                     <div className="font-display text-sm font-bold text-[#0B1F3A] dark:text-white">
                       {stats.pendingRegistrations} demande(s) d’ouverture de compte en attente d’approbation
                     </div>
@@ -347,7 +411,7 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
                   <button
                     type="button"
                     onClick={() => selectTab('clients')}
-                    className="rounded-lg bg-[#0B1F3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] dark:bg-white dark:text-[#0B1F3A]"
+                    className="w-full rounded-lg bg-[#0B1F3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142D4E] sm:w-auto dark:bg-white dark:text-[#0B1F3A]"
                   >
                     Examiner les demandes
                   </button>
@@ -355,28 +419,28 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
               )}
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+                <div className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
                   <div className="text-xs text-[#64748B]">Clients enregistrés</div>
                   <div className="mt-2 font-mono-tabular text-2xl font-bold">{stats.totalClients}</div>
                   <div className="mt-1 text-xs text-[#64748B]">
                     {stats.activeClients} actif(s) · {stats.inactiveClients ?? 0} inactif(s) · {stats.pendingRegistrations} en attente
                   </div>
                 </div>
-                <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+                <div className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
                   <div className="text-xs text-[#64748B]">Comptes bancaires</div>
                   <div className="mt-2 font-mono-tabular text-2xl font-bold">{stats.totalAccounts}</div>
                   <div className="mt-1 text-xs text-[#64748B]">
                     {stats.activeAccounts} actif(s) · {stats.pendingApprovalAccounts} en attente · {stats.suspendedAccounts} suspendu(s)
                   </div>
                 </div>
-                <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+                <div className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
                   <div className="text-xs text-[#64748B]">Cartes bancaires</div>
                   <div className="mt-2 font-mono-tabular text-2xl font-bold">{stats.totalCards}</div>
                   <div className="mt-1 text-xs text-[#64748B]">
                     {stats.activeCards} active(s) · {stats.blockedCards} bloquée(s) · {stats.pendingCards} en attente
                   </div>
                 </div>
-                <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+                <div className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
                   <div className="text-xs text-[#64748B]">Transactions & Financements</div>
                   <div className="mt-2 font-mono-tabular text-2xl font-bold">
                     {stats.totalTransactions} / {stats.totalFinancing}
@@ -388,25 +452,25 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
               </div>
 
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-                <div className="lg:col-span-7">
+                <div className="min-w-0 lg:col-span-7">
                   <BalanceChart
                     points={txChartPoints}
                     currency="MUR"
                     title="Activité récente des transactions (montants nominaux)"
                   />
                 </div>
-                <div className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+                <div className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5 lg:col-span-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
                   <h3 className="mb-3 font-display text-sm font-bold">Derniers événements d’audit</h3>
                   <div className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
                     {recentAudit.slice(0, 7).map((l) => (
                       <div key={l.id} className="py-2">
-                        <div className="flex justify-between font-medium">
-                          <span className="font-mono-tabular">{l.action}</span>
-                          <span className="text-[#64748B]">
+                        <div className="flex flex-wrap justify-between gap-1 font-medium">
+                          <span className="truncate font-mono-tabular">{l.action}</span>
+                          <span className="shrink-0 text-[#64748B]">
                             {new Date(l.createdAt).toLocaleTimeString('fr-FR')}
                           </span>
                         </div>
-                        <div className="text-[#64748B]">{l.actorEmail || 'Système'}</div>
+                        <div className="truncate text-[#64748B]">{l.actorEmail || 'Système'}</div>
                       </div>
                     ))}
                   </div>
@@ -414,9 +478,31 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
               </div>
 
               {transactions.length > 0 && (
-                <div className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+                <div className="rounded-lg border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
                   <h3 className="mb-3 font-display text-base font-bold">Opérations récentes</h3>
-                  <div className="overflow-x-auto">
+
+                  {/* Mobile cards */}
+                  <div className="divide-y divide-slate-100 md:hidden dark:divide-slate-800">
+                    {transactions.slice(0, 8).map((t) => (
+                      <div key={t.id} className="space-y-1.5 py-3 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono-tabular font-semibold">{t.reference}</span>
+                          <span className="font-mono-tabular font-bold">
+                            {formatMoney(t.amountCents, t.currency)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-[#64748B]">
+                            {t.ownerLabel} · {TX_TYPE_LABELS[t.operationType]}
+                          </span>
+                          <StatusText status={t.status} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Desktop table */}
+                  <div className="hidden overflow-x-auto md:block">
                     <table className="w-full text-left text-xs">
                       <thead className="border-b border-slate-200 text-[#64748B] dark:border-slate-800">
                         <tr>

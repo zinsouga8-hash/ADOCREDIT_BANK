@@ -389,7 +389,7 @@ export function AuthPortal({
 
       <main className="mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 items-stretch lg:grid-cols-12">
         {/* Left Bright Institutional Column (White & Navy Balance) */}
-        <section className="flex flex-col justify-between border-b border-slate-200 bg-[#F4F6F9] p-8 lg:col-span-5 lg:border-r lg:border-b-0 lg:p-10 dark:border-slate-800 dark:bg-[#0B1F3A]">
+        <section className="flex flex-col justify-between border-b border-slate-200 bg-[#F4F6F9] p-5 sm:p-8 lg:col-span-5 lg:border-r lg:border-b-0 lg:p-10 dark:border-slate-800 dark:bg-[#0B1F3A]">
           <div className="space-y-6">
             <div className="inline-flex items-center gap-2 text-xs font-semibold tracking-wider text-[#142D4E] uppercase dark:text-slate-300">
               <Building2 className="h-4 w-4" />
@@ -413,13 +413,13 @@ export function AuthPortal({
                   alt="Siège ADOCREDIT BANK à Paris"
                   referrerPolicy="no-referrer"
                   onError={() => setHqImgError(true)}
-                  className="h-48 w-full object-cover"
+                  className="h-44 w-full object-cover sm:h-48"
                 />
               </div>
             )}
           </div>
 
-          <div className="mt-8 space-y-3 border-t border-slate-200 pt-6 text-xs text-[#64748B] dark:border-slate-700 dark:text-slate-300">
+          <div className="mt-6 space-y-3 border-t border-slate-200 pt-5 text-xs text-[#64748B] sm:mt-8 sm:pt-6 dark:border-slate-700 dark:text-slate-300">
             <div className="flex items-start gap-2.5">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0B1F3A] dark:text-white" />
               <span>
@@ -432,12 +432,11 @@ export function AuthPortal({
                 Vérification e-mail OTP préalable, mot de passe, code PIN à 6 chiffres et sessions sécurisées.
               </span>
             </div>
-            <SupportContactCard compact />
           </div>
         </section>
 
         {/* Right Pure White Forms Column */}
-        <section className="flex flex-col justify-center bg-white px-6 py-10 sm:px-12 lg:col-span-7 dark:bg-[#060F1D]">
+        <section className="flex flex-col justify-center bg-white px-4 py-8 sm:px-12 sm:py-10 lg:col-span-7 dark:bg-[#060F1D]">
           <div className="mx-auto w-full max-w-xl">
             {/* Client Mode Switcher (Strictly Client Login & Registration — NO Admin access here) */}
             <div className="mb-8 flex gap-1 rounded-lg bg-[#F4F6F9] p-1 dark:bg-[#0B1F3A]">
@@ -1136,6 +1135,13 @@ export function AuthPortal({
           </div>
         </section>
       </main>
+
+      {/* Assistance clientèle positionnée en bas juste avant le footer */}
+      <section className="border-t border-slate-200 bg-[#F4F6F9] px-4 py-6 sm:px-6 dark:border-slate-800 dark:bg-[#0B1F3A]/60">
+        <div className="mx-auto max-w-7xl">
+          <SupportContactCard title="Besoin d’assistance ? Service client ADOCREDIT BANK" />
+        </div>
+      </section>
 
       <PublicFooter onNavigate={onNavigatePublic} />
     </div>

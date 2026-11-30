@@ -335,7 +335,7 @@ export const INACTIVE_ACCOUNT_IMPOSSIBLE_MESSAGE =
 
 export const INACTIVE_ACCOUNT_OPERATION_ERROR = INACTIVE_ACCOUNT_IMPOSSIBLE_MESSAGE;
 
-export const CUSTOM_ACCOUNT_ID_REGEX = /^FR76\d{19}$/;
+export const CUSTOM_ACCOUNT_ID_REGEX = /^FR76\d{17}$/;
 
 export function normalizeCustomAccountIdentifier(raw: string): string {
   return raw.replace(/\s+/g, '').toUpperCase();

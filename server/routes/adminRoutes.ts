@@ -319,18 +319,23 @@ router.get('/dashboard', requirePermission('admin:dashboard'), async (_req: Auth
 // B. CLIENTS & PENDING REGISTRATIONS MANAGEMENT
 // -----------------------------------------------------------------------------
 router.get('/registrations', requirePermission('clients:read'), async (_req, res) => {
-  const [users, accounts] = await Promise.all([bankStore.listUsers(), bankStore.listAllAccounts()]);
-  const pendingClients = users
-    .filter(
-      (u) =>
-        u.roles.includes('client') &&
-        (u.status === 'pending_approval' || u.status === 'inactive' || u.status === 'rejected')
-    )
-    .map((u) => ({
-      ...sanitizeUser(u),
-      accounts: accounts.filter((a) => a.userId === u.id),
-    }));
-  res.json({ registrations: pendingClients });
+  try {
+    const [users, accounts] = await Promise.all([bankStore.listUsers(), bankStore.listAllAccounts()]);
+    const pendingClients = users
+      .filter(
+        (u) =>
+          u.roles.includes('client') &&
+          (u.status === 'pending_approval' || u.status === 'inactive' || u.status === 'rejected')
+      )
+      .map((u) => ({
+        ...sanitizeUser(u),
+        accounts: accounts.filter((a) => a.userId === u.id),
+      }));
+    res.json({ registrations: pendingClients });
+  } catch (err) {
+    console.error('[ADMIN-REGISTRATIONS-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de charger les demandes d’inscription.' });
+  }
 });
 
 router.post('/registrations/:id/decision', requirePermission('clients:write'), async (req: AuthRequest, res) => {
@@ -439,6 +444,7 @@ router.post('/registrations/:id/decision', requirePermission('clients:write'), a
           : "Demande d'inscription refusée.",
     });
   } catch (err: any) {
+    console.error('[ADMIN-REGISTRATION-DECISION-ERROR]', err);
     if (err?.message === 'USER_NOT_FOUND') {
       return res.status(404).json({ error: 'Client introuvable.' });
     }
@@ -447,99 +453,116 @@ router.post('/registrations/:id/decision', requirePermission('clients:write'), a
 });
 
 router.get('/clients', requirePermission('clients:read'), async (_req, res) => {
-  const users = await bankStore.listUsers();
-  const accounts = await bankStore.listAllAccounts();
-  const cards = await bankStore.listAllCards();
+  try {
+    const [users, accounts, cards] = await Promise.all([
+      bankStore.listUsers(),
+      bankStore.listAllAccounts(),
+      bankStore.listAllCards(),
+    ]);
 
-  const clients = users
-    .filter((u) => u.roles.includes('client'))
-    .map((u) => {
-      const userAccounts = accounts.filter((a) => a.userId === u.id);
-      const userCards = cards.filter((c) => c.userId === u.id);
-      return {
-        ...sanitizeUser(u),
-        accountsCount: userAccounts.length,
-        cardsCount: userCards.length,
-      };
-    });
+    const clients = users
+      .filter((u) => u.roles.includes('client'))
+      .map((u) => {
+        const userAccounts = accounts.filter((a) => a.userId === u.id);
+        const userCards = cards.filter((c) => c.userId === u.id);
+        return {
+          ...sanitizeUser(u),
+          accountsCount: userAccounts.length,
+          cardsCount: userCards.length,
+        };
+      });
 
-  res.json({ clients });
+    res.json({ clients });
+  } catch (err) {
+    console.error('[ADMIN-CLIENTS-LIST-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de charger la liste des clients.' });
+  }
 });
 
 router.get('/clients/:id', requirePermission('clients:read'), async (req, res) => {
-  const client = await bankStore.getUserById(req.params.id);
-  if (!client) return res.status(404).json({ error: 'Client introuvable.' });
+  try {
+    const client = await bankStore.getUserById(req.params.id);
+    if (!client) return res.status(404).json({ error: 'Client introuvable.' });
 
-  const [rawAccounts, cards, transactions, financing, sessions, adminActions] = await Promise.all([
-    bankStore.listUserAccounts(client.id),
-    bankStore.listUserCards(client.id),
-    bankStore.listUserTransactions(client.id),
-    bankStore.listUserFinancing(client.id),
-    bankStore.listUserSessions(client.id),
-    bankStore.listAdminActions(),
-  ]);
+    const [rawAccounts, cards, transactions, financing, sessions, adminActions] = await Promise.all([
+      bankStore.listUserAccounts(client.id),
+      bankStore.listUserCards(client.id),
+      bankStore.listUserTransactions(client.id),
+      bankStore.listUserFinancing(client.id),
+      bankStore.listUserSessions(client.id),
+      bankStore.listAdminActions(),
+    ]);
 
-  const accounts = await Promise.all(
-    rawAccounts.map(async (acc) => ({
-      ...acc,
-      securityCodes: acc.securityCodes || (await bankStore.ensureAccountSecurityCodes(acc.id)),
-    }))
-  );
+    const accounts = await Promise.all(
+      rawAccounts.map(async (acc) => ({
+        ...acc,
+        securityCodes: acc.securityCodes || (await bankStore.ensureAccountSecurityCodes(acc.id)),
+      }))
+    );
 
-  const identifierHistory = adminActions.filter(
-    (a) => a.actionType === 'account.identifier_update' && a.targetUserId === client.id
-  );
+    const identifierHistory = adminActions.filter(
+      (a) => a.actionType === 'account.identifier_update' && a.targetUserId === client.id
+    );
 
-  res.json({
-    client: sanitizeUser(client),
-    accounts,
-    cards,
-    transactions: transactions.map(({ verificationData, ...rest }) => ({
-      ...rest,
-      verificationState: verificationData
-        ? {
-            step: verificationData.step,
-            progressPercent: verificationData.progressPercent,
-          }
-        : null,
-    })),
-    financing,
-    identifierHistory,
-    sessions: sessions.map((s) => ({
-      id: s.id,
-      ipAddress: s.ipAddress,
-      userAgent: s.userAgent,
-      createdAt: s.createdAt,
-      expiresAt: s.expiresAt,
-    })),
-  });
+    res.json({
+      client: sanitizeUser(client),
+      accounts,
+      cards,
+      transactions: transactions.map(({ verificationData, ...rest }) => ({
+        ...rest,
+        verificationState: verificationData
+          ? {
+              step: verificationData.step,
+              progressPercent: verificationData.progressPercent,
+            }
+          : null,
+      })),
+      financing,
+      identifierHistory,
+      sessions: sessions.map((s) => ({
+        id: s.id,
+        ipAddress: s.ipAddress,
+        userAgent: s.userAgent,
+        createdAt: s.createdAt,
+        expiresAt: s.expiresAt,
+      })),
+    });
+  } catch (err) {
+    console.error('[ADMIN-CLIENT-DOSSIER-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de charger le dossier complet du client.' });
+  }
 });
 
 router.get('/clients/:id/kyc/:kind', requirePermission('clients:read'), async (req, res) => {
-  const kind = req.params.kind;
-  if (kind !== 'id' && kind !== 'address') {
-    return res.status(400).json({ error: 'Type de document KYC invalide.' });
-  }
-  const client = await bankStore.getUserById(req.params.id);
-  if (!client) return res.status(404).json({ error: 'Client introuvable.' });
+  try {
+    const kind = req.params.kind;
+    if (kind !== 'id' && kind !== 'address') {
+      return res.status(400).json({ error: 'Type de document KYC invalide.' });
+    }
+    const client = await bankStore.getUserById(req.params.id);
+    if (!client) return res.status(404).json({ error: 'Client introuvable.' });
 
-  const doc = kind === 'id' ? client.kycData?.idDocument : client.kycData?.proofOfAddress;
-  if (!doc || !doc.base64Data) {
-    return res.status(404).json({ error: 'Document KYC introuvable.' });
-  }
-  if (!(KYC_ALLOWED_MIME_TYPES as readonly string[]).includes(doc.mimeType)) {
-    return res.status(400).json({ error: 'Type de fichier non autorisé.' });
-  }
+    const doc = kind === 'id' ? client.kycData?.idDocument : client.kycData?.proofOfAddress;
+    if (!doc || !doc.base64Data) {
+      return res.status(404).json({ error: 'Document KYC introuvable.' });
+    }
+    if (!(KYC_ALLOWED_MIME_TYPES as readonly string[]).includes(doc.mimeType)) {
+      return res.status(400).json({ error: 'Type de fichier non autorisé.' });
+    }
 
-  const buffer = Buffer.from(doc.base64Data, 'base64');
-  const safeName = (doc.fileName || `kyc-${kind}`).replace(/[^a-zA-Z0-9._-]/g, '_');
-  const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+    const buffer = Buffer.from(doc.base64Data, 'base64');
+    const safeName = (doc.fileName || `kyc-${kind}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const disposition = req.query.download === '1' ? 'attachment' : 'inline';
 
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('Content-Type', doc.mimeType);
-  res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
-  res.send(buffer);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', doc.mimeType);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
+    res.send(buffer);
+  } catch (err) {
+    console.error('[ADMIN-KYC-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de récupérer le document KYC.' });
+  }
 });
 
 const adminCreateClientSchema = z.object({
@@ -634,13 +657,33 @@ router.patch('/clients/:id', requirePermission('clients:write'), async (req: Aut
 
     const updated = await bankStore.updateUser(target.id, patch);
     if (patch.status && (patch.status === 'suspended' || patch.status === 'disabled' || patch.status === 'rejected')) {
-      await bankStore.revokeOtherSessions(target.id, '');
+      await bankStore.revokeOtherSessions(target.id, null);
     }
-    if (patch.status === 'active') {
+    if (patch.status) {
       const userAccounts = await bankStore.listUserAccounts(target.id);
       for (const acc of userAccounts) {
-        if (acc.status === 'pending_approval' || acc.status === 'inactive') {
+        if (
+          patch.status === 'active' &&
+          (acc.status === 'pending_approval' || acc.status === 'inactive' || acc.status === 'suspended')
+        ) {
           await bankStore.updateAccount(acc.id, { status: 'active' });
+        } else if (
+          patch.status === 'inactive' &&
+          (acc.status === 'active' || acc.status === 'pending_approval')
+        ) {
+          await bankStore.updateAccount(acc.id, { status: 'inactive' });
+        } else if (
+          patch.status === 'suspended' &&
+          (acc.status === 'active' || acc.status === 'inactive' || acc.status === 'pending_approval')
+        ) {
+          await bankStore.updateAccount(acc.id, { status: 'suspended' });
+        } else if (
+          (patch.status === 'rejected' || patch.status === 'disabled') &&
+          acc.status !== 'closed'
+        ) {
+          await bankStore.updateAccount(acc.id, {
+            status: patch.status === 'rejected' ? 'rejected' : 'closed',
+          });
         }
       }
     }
@@ -690,6 +733,7 @@ router.patch('/clients/:id', requirePermission('clients:write'), async (req: Aut
 
     res.json({ client: sanitizeUser(updated!) });
   } catch (err: any) {
+    console.error('[ADMIN-CLIENT-UPDATE-ERROR]', err);
     if (err?.message === 'EMAIL_EXISTS') {
       return res.status(409).json({ error: 'Cette adresse e-mail est déjà attribuée à un autre compte.' });
     }
@@ -701,63 +745,79 @@ router.patch('/clients/:id', requirePermission('clients:write'), async (req: Aut
 // C. ACCOUNTS MANAGEMENT
 // -----------------------------------------------------------------------------
 router.get('/accounts', requirePermission('accounts:read'), async (_req, res) => {
-  const [accounts, users] = await Promise.all([bankStore.listAllAccounts(), bankStore.listUsers()]);
-  const userMap = new Map(users.map((u) => [u.id, `${u.firstName} ${u.lastName} (${u.clientCode})`]));
-  res.json({
-    accounts: accounts.map((a) => ({
-      ...a,
-      ownerLabel: userMap.get(a.userId) || 'Client inconnu',
-    })),
-  });
+  try {
+    const [accounts, users] = await Promise.all([bankStore.listAllAccounts(), bankStore.listUsers()]);
+    const userMap = new Map(users.map((u) => [u.id, `${u.firstName} ${u.lastName} (${u.clientCode})`]));
+    res.json({
+      accounts: accounts.map((a) => ({
+        ...a,
+        ownerLabel: userMap.get(a.userId) || 'Client inconnu',
+      })),
+    });
+  } catch (err) {
+    console.error('[ADMIN-ACCOUNTS-LIST-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de charger les comptes bancaires.' });
+  }
 });
 
 router.get('/accounts/identifier-history', requirePermission('accounts:read'), async (_req, res) => {
-  const [adminActions, users] = await Promise.all([
-    bankStore.listAdminActions(),
-    bankStore.listUsers(),
-  ]);
-  const userMap = new Map(users.map((u) => [u.id, `${u.firstName} ${u.lastName} (${u.clientCode})`]));
-  const history = adminActions
-    .filter((a) => a.actionType === 'account.identifier_update')
-    .map((a) => ({
-      ...a,
-      adminLabel: userMap.get(a.adminUserId) || 'Administrateur',
-      targetLabel: a.targetUserId ? userMap.get(a.targetUserId) || 'Client' : 'Client',
-    }));
-  res.json({ history });
+  try {
+    const [adminActions, users] = await Promise.all([
+      bankStore.listAdminActions(),
+      bankStore.listUsers(),
+    ]);
+    const userMap = new Map(users.map((u) => [u.id, `${u.firstName} ${u.lastName} (${u.clientCode})`]));
+    const history = adminActions
+      .filter((a) => a.actionType === 'account.identifier_update')
+      .map((a) => ({
+        ...a,
+        adminLabel: userMap.get(a.adminUserId) || 'Administrateur',
+        targetLabel: a.targetUserId ? userMap.get(a.targetUserId) || 'Client' : 'Client',
+      }));
+    res.json({ history });
+  } catch (err) {
+    console.error('[ADMIN-ID-HISTORY-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de charger l’historique des identifiants.' });
+  }
 });
 
 router.post('/accounts', requirePermission('accounts:write'), async (req: AuthRequest, res) => {
-  const schema = z.object({
-    userId: z.string().uuid(),
-    accountType: z.enum(['checking', 'savings', 'secondary', 'multicurrency']),
-    currency: z.enum(['MUR', 'EUR', 'USD', 'GBP', 'CHF']),
-    label: z.string().trim().min(2).max(100),
-  });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: 'Paramètres invalides.' });
-  const client = await bankStore.getUserById(parsed.data.userId);
-  if (!client) return res.status(404).json({ error: 'Client introuvable.' });
+  try {
+    const schema = z.object({
+      userId: z.string().uuid(),
+      accountType: z.enum(['checking', 'savings', 'secondary', 'multicurrency']),
+      currency: z.enum(['MUR', 'EUR', 'USD', 'GBP', 'CHF']),
+      label: z.string().trim().min(2).max(100),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Paramètres invalides.' });
+    const client = await bankStore.getUserById(parsed.data.userId);
+    if (!client) return res.status(404).json({ error: 'Client introuvable.' });
 
-  const account = await bankStore.createAccount({
-    userId: client.id,
-    accountNumber: generateSimAccountNumber(),
-    ibanSim: generateCustomAccountIdentifier(),
-    accountType: parsed.data.accountType,
-    currency: parsed.data.currency as CurrencyCode,
-    label: parsed.data.label,
-    initialBalanceCents: 0,
-  });
+    const account = await bankStore.createAccount({
+      userId: client.id,
+      accountNumber: generateSimAccountNumber(),
+      ibanSim: generateCustomAccountIdentifier(),
+      accountType: parsed.data.accountType,
+      currency: parsed.data.currency as CurrencyCode,
+      label: parsed.data.label,
+      initialBalanceCents: 0,
+      status: client.status === 'active' ? 'active' : 'inactive',
+    });
 
-  await bankStore.recordAdminAction({
-    adminUserId: req.user!.id,
-    targetUserId: client.id,
-    actionType: 'account.create',
-    reason: 'Ouverture de compte administratif',
-    payloadJson: { accountId: account.id, accountNumber: account.accountNumber },
-  });
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: client.id,
+      actionType: 'account.create',
+      reason: 'Ouverture de compte administratif',
+      payloadJson: { accountId: account.id, accountNumber: account.accountNumber },
+    });
 
-  res.status(201).json({ account });
+    res.status(201).json({ account });
+  } catch (err) {
+    console.error('[ADMIN-ACCOUNT-CREATE-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de créer le compte bancaire.' });
+  }
 });
 
 router.post('/accounts/:id/identifier', requirePermission('accounts:write'), async (req: AuthRequest, res) => {
@@ -768,12 +828,12 @@ router.post('/accounts/:id/identifier', requirePermission('accounts:write'), asy
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Format requis : FR76 suivi exactement de 19 chiffres.' });
+      return res.status(400).json({ error: 'Format requis : FR76 suivi exactement de 17 chiffres.' });
     }
     const cleanId = normalizeCustomAccountIdentifier(parsed.data.identifier);
     if (!isValidCustomAccountIdentifier(cleanId)) {
       return res.status(400).json({
-        error: 'Identifiant invalide. Il doit commencer par FR76 suivi exactement de 19 chiffres.',
+        error: 'Identifiant invalide. Il doit commencer par FR76 suivi exactement de 17 chiffres.',
       });
     }
 
@@ -845,12 +905,13 @@ router.post('/accounts/:id/identifier', requirePermission('accounts:write'), asy
       message: 'Identifiant de compte mis à jour et synchronisé avec succès.',
     });
   } catch (err: any) {
+    console.error('[ADMIN-ACCOUNT-ID-UPDATE-ERROR]', err);
     if (err?.message === 'ACCOUNT_NOT_FOUND') {
       return res.status(404).json({ error: 'Compte introuvable.' });
     }
     if (err?.message === 'INVALID_IDENTIFIER_FORMAT') {
       return res.status(400).json({
-        error: 'Format invalide : saisissez FR76 suivi de 19 chiffres.',
+        error: 'Format invalide : saisissez FR76 suivi de 17 chiffres.',
       });
     }
     if (err?.message === 'IDENTIFIER_EXISTS') {
@@ -892,6 +953,7 @@ router.post('/accounts/:id/regenerate-codes', requirePermission('accounts:write'
       message: 'Nouveaux codes de sécurité générés et synchronisés avec les opérations en cours.',
     });
   } catch (err: any) {
+    console.error('[ADMIN-CODES-REGEN-ERROR]', err);
     if (err?.message === 'ACCOUNT_NOT_FOUND') {
       return res.status(404).json({ error: 'Compte introuvable.' });
     }
@@ -900,22 +962,44 @@ router.post('/accounts/:id/regenerate-codes', requirePermission('accounts:write'
 });
 
 router.patch('/accounts/:id', requirePermission('accounts:write'), async (req: AuthRequest, res) => {
-  const schema = z.object({
-    status: z.enum(['pending_approval', 'inactive', 'active', 'rejected', 'suspended', 'closed']).optional(),
-    accountType: z.enum(['checking', 'savings', 'secondary', 'multicurrency']).optional(),
-    label: z.string().trim().min(2).max(100).optional(),
-    reason: z.string().trim().max(240).default('Mise à jour de compte'),
-  });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: 'Paramètres invalides.' });
-  const { reason, ...patch } = parsed.data;
-  const account = await bankStore.getAccountById(req.params.id);
-  if (!account) return res.status(404).json({ error: 'Compte introuvable.' });
+  try {
+    const schema = z.object({
+      status: z.enum(['pending_approval', 'inactive', 'active', 'rejected', 'suspended', 'closed']).optional(),
+      accountType: z.enum(['checking', 'savings', 'secondary', 'multicurrency']).optional(),
+      label: z.string().trim().min(2).max(100).optional(),
+      reason: z.string().trim().max(240).default('Mise à jour de compte'),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Paramètres invalides.' });
+    const { reason, ...patch } = parsed.data;
+    const account = await bankStore.getAccountById(req.params.id);
+    if (!account) return res.status(404).json({ error: 'Compte introuvable.' });
 
-  const updated = await bankStore.updateAccount(account.id, patch);
-  if (patch.status && patch.status !== account.status) {
     const owner = await bankStore.getUserById(account.userId);
-    if (owner) {
+    if (patch.status === 'active' && owner?.status === 'pending_approval') {
+      return res.status(400).json({
+        error: 'Veuillez d’abord approuver la demande d’inscription du client avant d’activer ce compte.',
+      });
+    }
+
+    const updated = await bankStore.updateAccount(account.id, patch);
+
+    if (patch.status && owner) {
+      if (patch.status === 'active' && (owner.status === 'inactive' || owner.status === 'suspended')) {
+        await bankStore.updateUser(owner.id, { status: 'active' });
+      } else if (patch.status === 'inactive' || patch.status === 'suspended') {
+        const allUserAccounts = await bankStore.listUserAccounts(owner.id);
+        const hasOtherActive = allUserAccounts.some((a) => a.id !== account.id && a.status === 'active');
+        if (!hasOtherActive && owner.status === 'active') {
+          await bankStore.updateUser(owner.id, { status: patch.status });
+        }
+        if (patch.status === 'suspended') {
+          await bankStore.revokeOtherSessions(owner.id, null);
+        }
+      }
+    }
+
+    if (patch.status && patch.status !== account.status && owner) {
       const mailRes = await sendInstitutionalNotification({
         to: owner.email,
         subject:
@@ -950,16 +1034,19 @@ router.patch('/accounts/:id', requirePermission('accounts:write'), async (req: A
         emailSent: mailRes.sent,
       });
     }
-  }
-  await bankStore.recordAdminAction({
-    adminUserId: req.user!.id,
-    targetUserId: account.userId,
-    actionType: 'account.update',
-    reason,
-    payloadJson: { accountId: account.id, ...patch },
-  });
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: account.userId,
+      actionType: 'account.update',
+      reason,
+      payloadJson: { accountId: account.id, ...patch },
+    });
 
-  res.json({ account: updated });
+    res.json({ account: updated });
+  } catch (err) {
+    console.error('[ADMIN-ACCOUNT-UPDATE-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de mettre à jour le compte.' });
+  }
 });
 
 router.post('/accounts/:id/adjust-balance', requirePermission('accounts:write'), async (req: AuthRequest, res) => {
@@ -1025,123 +1112,143 @@ router.post('/accounts/:id/adjust-balance', requirePermission('accounts:write'),
 // D. CARDS MANAGEMENT
 // -----------------------------------------------------------------------------
 router.get('/cards', requirePermission('cards:read'), async (_req, res) => {
-  const [cards, users] = await Promise.all([bankStore.listAllCards(), bankStore.listUsers()]);
-  const userMap = new Map(users.map((u) => [u.id, `${u.firstName} ${u.lastName} (${u.clientCode})`]));
-  res.json({
-    cards: cards.map((c) => ({ ...c, ownerLabel: userMap.get(c.userId) || 'Inconnu' })),
-  });
+  try {
+    const [cards, users] = await Promise.all([bankStore.listAllCards(), bankStore.listUsers()]);
+    const userMap = new Map(users.map((u) => [u.id, `${u.firstName} ${u.lastName} (${u.clientCode})`]));
+    res.json({
+      cards: cards.map((c) => ({ ...c, ownerLabel: userMap.get(c.userId) || 'Inconnu' })),
+    });
+  } catch (err) {
+    console.error('[ADMIN-CARDS-LIST-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de charger les cartes bancaires.' });
+  }
 });
 
 router.post('/cards/:id/decision', requirePermission('cards:write'), async (req: AuthRequest, res) => {
-  const schema = z.object({
-    action: z.enum(['approve', 'reject', 'activate', 'deactivate', 'block', 'unblock', 'replace']),
-    reason: z.string().trim().max(240).default('Décision administrative carte'),
-  });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: 'Action invalide.' });
-  const card = await bankStore.getCardById(req.params.id);
-  if (!card) return res.status(404).json({ error: 'Carte introuvable.' });
-
-  const { action, reason } = parsed.data;
-  let updated = card;
-
-  if (action === 'replace') {
-    await bankStore.updateCard(card.id, { status: 'replaced' });
-    updated = await bankStore.createCard({
-      userId: card.userId,
-      accountId: card.accountId,
-      cardUid: generateRef('CRD'),
-      maskedPanSim: generateSimMaskedPan(),
-      cardType: card.cardType,
-      tierLabel: card.tierLabel,
-      holderName: card.holderName,
-      expirySim: generateSimExpiry(),
-      dailyLimitCents: card.dailyLimitCents,
-      monthlyLimitCents: card.monthlyLimitCents,
-      status: 'active',
-      replacedFromCardId: card.id,
+  try {
+    const schema = z.object({
+      action: z.enum(['approve', 'reject', 'activate', 'deactivate', 'block', 'unblock', 'replace']),
+      reason: z.string().trim().max(240).default('Décision administrative carte'),
     });
-  } else {
-    const statusMap: Record<string, typeof card.status> = {
-      approve: 'active',
-      activate: 'active',
-      unblock: 'active',
-      reject: 'rejected',
-      deactivate: 'deactivated',
-      block: 'blocked',
-    };
-    updated = (await bankStore.updateCard(card.id, { status: statusMap[action] }))!;
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Action invalide.' });
+    const card = await bankStore.getCardById(req.params.id);
+    if (!card) return res.status(404).json({ error: 'Carte introuvable.' });
+
+    const { action, reason } = parsed.data;
+    let updated = card;
+
+    if (action === 'replace') {
+      await bankStore.updateCard(card.id, { status: 'replaced' });
+      updated = await bankStore.createCard({
+        userId: card.userId,
+        accountId: card.accountId,
+        cardUid: generateRef('CRD'),
+        maskedPanSim: generateSimMaskedPan(),
+        cardType: card.cardType,
+        tierLabel: card.tierLabel,
+        holderName: card.holderName,
+        expirySim: generateSimExpiry(),
+        dailyLimitCents: card.dailyLimitCents,
+        monthlyLimitCents: card.monthlyLimitCents,
+        status: 'active',
+        replacedFromCardId: card.id,
+      });
+    } else {
+      const statusMap: Record<string, typeof card.status> = {
+        approve: 'active',
+        activate: 'active',
+        unblock: 'active',
+        reject: 'rejected',
+        deactivate: 'deactivated',
+        block: 'blocked',
+      };
+      updated = (await bankStore.updateCard(card.id, { status: statusMap[action] }))!;
+    }
+
+    await bankStore.createNotification({
+      userId: card.userId,
+      category: 'card',
+      title: 'Mise à jour de votre carte bancaire',
+      message: `Action « ${action} » appliquée à la carte ${card.maskedPanSim}. Motif : ${reason}.`,
+      emailSent: false,
+    });
+
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: card.userId,
+      actionType: `card.${action}`,
+      reason,
+      payloadJson: { cardId: card.id },
+    });
+
+    res.json({ card: updated });
+  } catch (err) {
+    console.error('[ADMIN-CARD-DECISION-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de statuer sur la carte.' });
   }
-
-  await bankStore.createNotification({
-    userId: card.userId,
-    category: 'card',
-    title: 'Mise à jour de votre carte bancaire',
-    message: `Action « ${action} » appliquée à la carte ${card.maskedPanSim}. Motif : ${reason}.`,
-    emailSent: false,
-  });
-
-  await bankStore.recordAdminAction({
-    adminUserId: req.user!.id,
-    targetUserId: card.userId,
-    actionType: `card.${action}`,
-    reason,
-    payloadJson: { cardId: card.id },
-  });
-
-  res.json({ card: updated });
 });
 
 router.patch('/cards/:id/limits', requirePermission('cards:write'), async (req: AuthRequest, res) => {
-  const schema = z.object({
-    dailyLimit: z.number().positive().max(10_000_000),
-    monthlyLimit: z.number().positive().max(50_000_000),
-  });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: 'Plafonds invalides.' });
-  const card = await bankStore.getCardById(req.params.id);
-  if (!card) return res.status(404).json({ error: 'Carte introuvable.' });
+  try {
+    const schema = z.object({
+      dailyLimit: z.number().positive().max(10_000_000),
+      monthlyLimit: z.number().positive().max(50_000_000),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Plafonds invalides.' });
+    const card = await bankStore.getCardById(req.params.id);
+    if (!card) return res.status(404).json({ error: 'Carte introuvable.' });
 
-  const updated = await bankStore.updateCard(card.id, {
-    dailyLimitCents: Math.round(parsed.data.dailyLimit * 100),
-    monthlyLimitCents: Math.round(parsed.data.monthlyLimit * 100),
-  });
+    const updated = await bankStore.updateCard(card.id, {
+      dailyLimitCents: Math.round(parsed.data.dailyLimit * 100),
+      monthlyLimitCents: Math.round(parsed.data.monthlyLimit * 100),
+    });
 
-  await bankStore.recordAdminAction({
-    adminUserId: req.user!.id,
-    targetUserId: card.userId,
-    actionType: 'card.limits_update',
-    reason: 'Modification des plafonds de carte',
-    payloadJson: { cardId: card.id, ...parsed.data },
-  });
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: card.userId,
+      actionType: 'card.limits_update',
+      reason: 'Modification des plafonds de carte',
+      payloadJson: { cardId: card.id, ...parsed.data },
+    });
 
-  res.json({ card: updated });
+    res.json({ card: updated });
+  } catch (err) {
+    console.error('[ADMIN-CARD-LIMITS-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de modifier les plafonds de la carte.' });
+  }
 });
 
 // -----------------------------------------------------------------------------
 // E. TRANSACTIONS MANAGEMENT
 // -----------------------------------------------------------------------------
 router.get('/transactions', requirePermission('transactions:read'), async (_req, res) => {
-  const [transactions, users] = await Promise.all([
-    bankStore.listAllTransactions(),
-    bankStore.listUsers(),
-  ]);
-  const userMap = new Map(users.map((u) => [u.id, `${u.firstName} ${u.lastName} (${u.clientCode})`]));
-  res.json({
-    transactions: transactions.map((t) => {
-      const { verificationData, ...rest } = t;
-      return {
-        ...rest,
-        ownerLabel: userMap.get(t.userId) || 'Inconnu',
-        verificationState: verificationData
-          ? {
-              step: verificationData.step,
-              progressPercent: verificationData.progressPercent,
-            }
-          : null,
-      };
-    }),
-  });
+  try {
+    const [transactions, users] = await Promise.all([
+      bankStore.listAllTransactions(),
+      bankStore.listUsers(),
+    ]);
+    const userMap = new Map(users.map((u) => [u.id, `${u.firstName} ${u.lastName} (${u.clientCode})`]));
+    res.json({
+      transactions: transactions.map((t) => {
+        const { verificationData, ...rest } = t;
+        return {
+          ...rest,
+          ownerLabel: userMap.get(t.userId) || 'Inconnu',
+          verificationState: verificationData
+            ? {
+                step: verificationData.step,
+                progressPercent: verificationData.progressPercent,
+              }
+            : null,
+        };
+      }),
+    });
+  } catch (err) {
+    console.error('[ADMIN-TRANSACTIONS-LIST-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de charger les transactions.' });
+  }
 });
 
 router.post('/transactions/:id/decision', requirePermission('transactions:write'), async (req: AuthRequest, res) => {
@@ -1257,17 +1364,22 @@ router.post('/transactions/:id/regularize', requirePermission('transactions:writ
 // F. FINANCING MANAGEMENT
 // -----------------------------------------------------------------------------
 router.get('/financing', requirePermission('financing:read'), async (_req, res) => {
-  const [financing, users] = await Promise.all([
-    bankStore.listAllFinancing(),
-    bankStore.listUsers(),
-  ]);
-  const userMap = new Map(users.map((u) => [u.id, `${u.firstName} ${u.lastName} (${u.clientCode})`]));
-  res.json({
-    financing: financing.map((f) => ({
-      ...f,
-      ownerLabel: userMap.get(f.userId) || 'Client',
-    })),
-  });
+  try {
+    const [financing, users] = await Promise.all([
+      bankStore.listAllFinancing(),
+      bankStore.listUsers(),
+    ]);
+    const userMap = new Map(users.map((u) => [u.id, `${u.firstName} ${u.lastName} (${u.clientCode})`]));
+    res.json({
+      financing: financing.map((f) => ({
+        ...f,
+        ownerLabel: userMap.get(f.userId) || 'Client',
+      })),
+    });
+  } catch (err) {
+    console.error('[ADMIN-FINANCING-LIST-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de charger les demandes de financement.' });
+  }
 });
 
 router.post('/financing/:id/decision', requirePermission('financing:write'), async (req: AuthRequest, res) => {
@@ -1417,8 +1529,13 @@ router.post('/financing/:id/decision', requirePermission('financing:write'), asy
 // G. SINGLE SUPER ADMIN PROFILE & SECURITY SETTINGS
 // -----------------------------------------------------------------------------
 router.get('/staff', requirePermission('admins:manage'), async (_req, res) => {
-  const superAdmin = await bankStore.getSingleSuperAdmin();
-  res.json({ staff: superAdmin ? [sanitizeUser(superAdmin)] : [] });
+  try {
+    const superAdmin = await bankStore.getSingleSuperAdmin();
+    res.json({ staff: superAdmin ? [sanitizeUser(superAdmin)] : [] });
+  } catch (err) {
+    console.error('[ADMIN-STAFF-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de charger le profil administrateur.' });
+  }
 });
 
 router.post('/staff', requirePermission('admins:manage'), async (_req, res) => {
@@ -1487,136 +1604,166 @@ router.patch('/profile', requirePermission('admins:manage'), async (req: AuthReq
 });
 
 router.post('/change-password', requirePermission('admins:manage'), async (req: AuthRequest, res) => {
-  const schema = z.object({
-    currentPassword: z.string().min(1, 'Mot de passe actuel requis'),
-    newPassword: z.string().min(10, 'Le nouveau mot de passe doit contenir au moins 10 caractères').max(128),
-  });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Paramètres invalides.' });
-  }
-  const valid = await verifyPassword(parsed.data.currentPassword, req.user!.passwordHash);
-  if (!valid) {
-    return res.status(400).json({ error: 'Mot de passe actuel incorrect.' });
-  }
-  const passwordHash = await hashPassword(parsed.data.newPassword);
-  await bankStore.updateUser(req.user!.id, { passwordHash });
-  await bankStore.revokeOtherSessions(req.user!.id, req.session!.id);
+  try {
+    const schema = z.object({
+      currentPassword: z.string().min(1, 'Mot de passe actuel requis'),
+      newPassword: z.string().min(10, 'Le nouveau mot de passe doit contenir au moins 10 caractères').max(128),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Paramètres invalides.' });
+    }
+    const valid = await verifyPassword(parsed.data.currentPassword, req.user!.passwordHash);
+    if (!valid) {
+      return res.status(400).json({ error: 'Mot de passe actuel incorrect.' });
+    }
+    const passwordHash = await hashPassword(parsed.data.newPassword);
+    await bankStore.updateUser(req.user!.id, { passwordHash });
+    await bankStore.revokeOtherSessions(req.user!.id, req.session!.id);
 
-  const meta = getClientMeta(req);
-  await bankStore.recordAdminAction({
-    adminUserId: req.user!.id,
-    targetUserId: req.user!.id,
-    actionType: 'admin.password_change',
-    reason: 'Modification du mot de passe Super Administrateur',
-    payloadJson: {},
-  });
-  await bankStore.recordAuditLog({
-    actorUserId: req.user!.id,
-    actorEmail: req.user!.email,
-    action: 'admin.password_change',
-    operationType: 'admin_auth',
-    outcome: 'success',
-    ipAddress: meta.ipAddress,
-    userAgent: meta.userAgent,
-    detailsJson: {},
-  });
+    const meta = getClientMeta(req);
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: req.user!.id,
+      actionType: 'admin.password_change',
+      reason: 'Modification du mot de passe Super Administrateur',
+      payloadJson: {},
+    });
+    await bankStore.recordAuditLog({
+      actorUserId: req.user!.id,
+      actorEmail: req.user!.email,
+      action: 'admin.password_change',
+      operationType: 'admin_auth',
+      outcome: 'success',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      detailsJson: {},
+    });
 
-  res.json({ message: 'Mot de passe administrateur mis à jour et autres sessions révoquées.' });
+    res.json({ message: 'Mot de passe administrateur mis à jour et autres sessions révoquées.' });
+  } catch (err) {
+    console.error('[ADMIN-PASSWORD-CHANGE-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de modifier le mot de passe administrateur.' });
+  }
 });
 
 router.post('/change-pin', requirePermission('admins:manage'), async (req: AuthRequest, res) => {
-  const schema = z.object({
-    currentPassword: z.string().min(1, 'Mot de passe actuel requis'),
-    currentPin: z.string().trim().regex(/^\d{6}$/, 'Code PIN actuel à 6 chiffres requis'),
-    newPin: z.string().trim().regex(/^\d{6}$/, 'Le nouveau code PIN doit contenir exactement 6 chiffres'),
-  });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Paramètres invalides.' });
-  }
-  const [validPass, validPin] = await Promise.all([
-    verifyPassword(parsed.data.currentPassword, req.user!.passwordHash),
-    req.user!.pinHash ? verifyPassword(parsed.data.currentPin, req.user!.pinHash) : Promise.resolve(false),
-  ]);
-  if (!validPass || !validPin) {
-    return res.status(400).json({ error: 'Mot de passe ou code PIN actuel incorrect.' });
-  }
-  const pinHash = await hashPassword(parsed.data.newPin);
-  await bankStore.updateUser(req.user!.id, { pinHash });
-  await bankStore.revokeOtherSessions(req.user!.id, req.session!.id);
+  try {
+    const schema = z.object({
+      currentPassword: z.string().min(1, 'Mot de passe actuel requis'),
+      currentPin: z.string().trim().regex(/^\d{6}$/, 'Code PIN actuel à 6 chiffres requis'),
+      newPin: z.string().trim().regex(/^\d{6}$/, 'Le nouveau code PIN doit contenir exactement 6 chiffres'),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Paramètres invalides.' });
+    }
+    const [validPass, validPin] = await Promise.all([
+      verifyPassword(parsed.data.currentPassword, req.user!.passwordHash),
+      req.user!.pinHash ? verifyPassword(parsed.data.currentPin, req.user!.pinHash) : Promise.resolve(false),
+    ]);
+    if (!validPass || !validPin) {
+      return res.status(400).json({ error: 'Mot de passe ou code PIN actuel incorrect.' });
+    }
+    const pinHash = await hashPassword(parsed.data.newPin);
+    await bankStore.updateUser(req.user!.id, { pinHash });
+    await bankStore.revokeOtherSessions(req.user!.id, req.session!.id);
 
-  const meta = getClientMeta(req);
-  await bankStore.recordAdminAction({
-    adminUserId: req.user!.id,
-    targetUserId: req.user!.id,
-    actionType: 'admin.pin_change',
-    reason: 'Modification du code PIN à 6 chiffres du Super Administrateur',
-    payloadJson: {},
-  });
-  await bankStore.recordAuditLog({
-    actorUserId: req.user!.id,
-    actorEmail: req.user!.email,
-    action: 'admin.pin_change',
-    operationType: 'admin_auth',
-    outcome: 'success',
-    ipAddress: meta.ipAddress,
-    userAgent: meta.userAgent,
-    detailsJson: {},
-  });
+    const meta = getClientMeta(req);
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: req.user!.id,
+      actionType: 'admin.pin_change',
+      reason: 'Modification du code PIN à 6 chiffres du Super Administrateur',
+      payloadJson: {},
+    });
+    await bankStore.recordAuditLog({
+      actorUserId: req.user!.id,
+      actorEmail: req.user!.email,
+      action: 'admin.pin_change',
+      operationType: 'admin_auth',
+      outcome: 'success',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      detailsJson: {},
+    });
 
-  res.json({ message: 'Code PIN administrateur mis à jour et autres sessions révoquées.' });
+    res.json({ message: 'Code PIN administrateur mis à jour et autres sessions révoquées.' });
+  } catch (err) {
+    console.error('[ADMIN-PIN-CHANGE-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de modifier le code PIN administrateur.' });
+  }
 });
 
 // -----------------------------------------------------------------------------
 // H. AUDIT LOGS, SETTINGS & BACKUP
 // -----------------------------------------------------------------------------
 router.get('/audit', requirePermission('audit:read'), async (_req, res) => {
-  const [auditLogs, adminActions] = await Promise.all([
-    bankStore.listAuditLogs(),
-    bankStore.listAdminActions(),
-  ]);
-  res.json({ auditLogs, adminActions });
+  try {
+    const [auditLogs, adminActions] = await Promise.all([
+      bankStore.listAuditLogs(),
+      bankStore.listAdminActions(),
+    ]);
+    res.json({ auditLogs, adminActions });
+  } catch (err) {
+    console.error('[ADMIN-AUDIT-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de charger les journaux d’audit.' });
+  }
 });
 
 router.get('/settings', requirePermission('admin:dashboard'), async (_req, res) => {
-  const settings = await bankStore.getSystemSettings();
-  res.json({ settings });
+  try {
+    const settings = await bankStore.getSystemSettings();
+    res.json({ settings });
+  } catch (err) {
+    console.error('[ADMIN-SETTINGS-GET-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de charger les paramètres système.' });
+  }
 });
 
 router.patch('/settings', requirePermission('system:backup'), async (req: AuthRequest, res) => {
-  const schema = z.object({
-    pendingTxThresholdEur: z.number().min(100).max(10_000_000).optional(),
-    allowNewRegistrations: z.boolean().optional(),
-  });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: 'Paramètres invalides.' });
-  const updated = await bankStore.updateSystemSettings(parsed.data, req.user!.id);
-  await bankStore.recordAdminAction({
-    adminUserId: req.user!.id,
-    targetUserId: null,
-    actionType: 'system.settings_update',
-    reason: 'Modification des paramètres globaux',
-    payloadJson: parsed.data,
-  });
-  res.json({ settings: updated });
+  try {
+    const schema = z.object({
+      pendingTxThresholdEur: z.number().min(100).max(10_000_000).optional(),
+      allowNewRegistrations: z.boolean().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Paramètres invalides.' });
+    const updated = await bankStore.updateSystemSettings(parsed.data, req.user!.id);
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: null,
+      actionType: 'system.settings_update',
+      reason: 'Modification des paramètres globaux',
+      payloadJson: parsed.data,
+    });
+    res.json({ settings: updated });
+  } catch (err) {
+    console.error('[ADMIN-SETTINGS-PATCH-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de sauvegarder les paramètres.' });
+  }
 });
 
 router.get('/backup', requirePermission('system:backup'), async (req: AuthRequest, res) => {
-  const snapshot = await bankStore.exportBackupSnapshot();
-  await bankStore.recordAdminAction({
-    adminUserId: req.user!.id,
-    targetUserId: null,
-    actionType: 'system.backup_export',
-    reason: 'Export complet de sauvegarde système',
-    payloadJson: {},
-  });
-  res.setHeader('Content-Type', 'application/json');
-  res.setHeader(
-    'Content-Disposition',
-    `attachment; filename="adocredit-backup-${new Date().toISOString().slice(0, 10)}.json"`
-  );
-  res.send(JSON.stringify(snapshot, null, 2));
+  try {
+    const snapshot = await bankStore.exportBackupSnapshot();
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: null,
+      actionType: 'system.backup_export',
+      reason: 'Export complet de sauvegarde système',
+      payloadJson: {},
+    });
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="adocredit-backup-${new Date().toISOString().slice(0, 10)}.json"`
+    );
+    res.send(JSON.stringify(snapshot, null, 2));
+  } catch (err) {
+    console.error('[ADMIN-BACKUP-ERROR]', err);
+    res.status(500).json({ error: 'Impossible d’exporter la sauvegarde.' });
+  }
 });
 
 export default router;

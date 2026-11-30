@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS accounts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   account_number VARCHAR(36) NOT NULL UNIQUE, -- Format fictif ADOC-XXXX
-  iban_sim VARCHAR(44) NOT NULL UNIQUE,       -- Identifiant fictif personnalisé FR76 + 19 chiffres
+  iban_sim VARCHAR(44) NOT NULL UNIQUE,       -- Identifiant fictif personnalisé FR76 + 17 chiffres
   account_type VARCHAR(32) NOT NULL,          -- checking | savings | secondary | multicurrency
   currency VARCHAR(8) NOT NULL DEFAULT 'MUR',
   label VARCHAR(120) NOT NULL,

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { RotateCcw, Search } from 'lucide-react';
+import { RotateCcw, Search, X } from 'lucide-react';
 import {
   FINANCING_STATUS_LABELS,
   TX_STATUS_LABELS,
@@ -20,6 +20,7 @@ export function AdminCardsView({
   onRefresh: () => Promise<void>;
 }) {
   const [feedback, setFeedback] = useState('');
+  const [loadingActionId, setLoadingActionId] = useState<string | null>(null);
   const [editingLimitsId, setEditingLimitsId] = useState<string | null>(null);
   const [dailyLimit, setDailyLimit] = useState('200000');
   const [monthlyLimit, setMonthlyLimit] = useState('800000');
@@ -29,6 +30,7 @@ export function AdminCardsView({
     action: 'approve' | 'reject' | 'activate' | 'deactivate' | 'block' | 'unblock' | 'replace'
   ) => {
     setFeedback('');
+    setLoadingActionId(`${id}:${action}`);
     try {
       await apiRequest(`/api/admin/cards/${id}/decision`, {
         method: 'POST',
@@ -37,7 +39,9 @@ export function AdminCardsView({
       await onRefresh();
       setFeedback(`Action « ${action} » appliquée à la carte et synchronisée.`);
     } catch (err: any) {
-      setFeedback(err.message);
+      setFeedback(err.message || 'Impossible de mettre à jour la carte.');
+    } finally {
+      setLoadingActionId(null);
     }
   };
 
@@ -45,6 +49,7 @@ export function AdminCardsView({
     e.preventDefault();
     if (!editingLimitsId) return;
     setFeedback('');
+    setLoadingActionId(`${editingLimitsId}:limits`);
     try {
       await apiRequest(`/api/admin/cards/${editingLimitsId}/limits`, {
         method: 'PATCH',
@@ -55,6 +60,8 @@ export function AdminCardsView({
       setFeedback('Plafonds de carte mis à jour.');
     } catch (err: any) {
       setFeedback(err.message || 'Impossible de modifier les plafonds.');
+    } finally {
+      setLoadingActionId(null);
     }
   };
 
@@ -70,8 +77,16 @@ export function AdminCardsView({
       </div>
 
       {feedback && (
-        <div className="rounded-lg border border-slate-300 bg-[#F4F6F9] px-4 py-3 text-sm text-[#0B1F3A] dark:border-slate-700 dark:bg-[#142D4E] dark:text-white">
-          {feedback}
+        <div className="sticky top-2 z-30 flex items-center justify-between gap-3 rounded-lg border border-slate-300 bg-[#F4F6F9] px-4 py-3 text-xs font-medium text-[#0B1F3A] shadow-sm sm:text-sm dark:border-slate-700 dark:bg-[#142D4E] dark:text-white">
+          <span>{feedback}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback('')}
+            aria-label="Fermer la notification"
+            className="shrink-0 rounded p-1 hover:bg-slate-200 dark:hover:bg-slate-700"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
@@ -114,7 +129,119 @@ export function AdminCardsView({
         </form>
       )}
 
-      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+      {/* Mobile stacked cards for Cards */}
+      <div className="space-y-3 md:hidden">
+        {cards.length === 0 ? (
+          <div className="rounded-lg border border-slate-200 bg-white p-6 text-center text-xs text-[#64748B] dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+            Aucune carte bancaire enregistrée.
+          </div>
+        ) : (
+          cards.map((c) => {
+            const isBusy = loadingActionId?.startsWith(`${c.id}:`);
+            return (
+              <div
+                key={c.id}
+                className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-medium text-[#64748B]">{c.ownerLabel}</div>
+                    <div className="font-mono-tabular text-xs font-bold text-[#0B1F3A] dark:text-white">
+                      {c.maskedPanSim}
+                    </div>
+                    <div className="text-xs text-[#64748B]">{c.tierLabel}</div>
+                  </div>
+                  <StatusText status={c.status} />
+                </div>
+
+                <div className="border-y border-slate-100 py-2 font-mono-tabular text-xs text-[#64748B] dark:border-slate-800">
+                  Plafonds (J / M) : {(c.dailyLimitCents / 100).toLocaleString('fr-FR')} /{' '}
+                  {(c.monthlyLimitCents / 100).toLocaleString('fr-FR')}
+                </div>
+
+                {canWrite && (
+                  <div className="flex flex-wrap gap-2">
+                    {c.status === 'pending' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleDecision(c.id, 'approve')}
+                          className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                        >
+                          Approuver
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleDecision(c.id, 'reject')}
+                          className="rounded bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                        >
+                          Refuser
+                        </button>
+                      </>
+                    )}
+                    {c.status === 'active' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleDecision(c.id, 'block')}
+                          className="rounded bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                        >
+                          Bloquer
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleDecision(c.id, 'deactivate')}
+                          className="rounded bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                        >
+                          Inactiver
+                        </button>
+                      </>
+                    )}
+                    {c.status === 'blocked' && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleDecision(c.id, 'unblock')}
+                        className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                      >
+                        Débloquer
+                      </button>
+                    )}
+                    {c.status === 'deactivated' && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleDecision(c.id, 'activate')}
+                        className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                      >
+                        Activer
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingLimitsId(c.id);
+                        setDailyLimit(String(c.dailyLimitCents / 100));
+                        setMonthlyLimit(String(c.monthlyLimitCents / 100));
+                      }}
+                      className="rounded border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
+                    >
+                      Plafonds
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Desktop table for Cards */}
+      <div className="hidden overflow-x-auto rounded-lg border border-slate-200 bg-white md:block dark:border-slate-800 dark:bg-[#0B1F3A]/40">
         <table className="w-full min-w-[700px] text-left text-sm">
           <thead className="border-b border-slate-200 bg-[#F4F6F9] text-xs text-[#64748B] dark:border-slate-800 dark:bg-[#0B1F3A]">
             <tr>
@@ -126,93 +253,102 @@ export function AdminCardsView({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {cards.map((c) => (
-              <tr key={c.id}>
-                <td className="px-4 py-3 text-xs font-medium">{c.ownerLabel}</td>
-                <td className="px-4 py-3">
-                  <div className="font-mono-tabular text-xs font-bold">{c.maskedPanSim}</div>
-                  <div className="text-xs text-[#64748B]">{c.tierLabel}</div>
-                </td>
-                <td className="px-4 py-3 font-mono-tabular text-xs">
-                  {(c.dailyLimitCents / 100).toLocaleString('fr-FR')} /{' '}
-                  {(c.monthlyLimitCents / 100).toLocaleString('fr-FR')}
-                </td>
-                <td className="px-4 py-3">
-                  <StatusText status={c.status} />
-                </td>
-                <td className="px-4 py-3 text-right">
-                  {canWrite && (
-                    <div className="inline-flex flex-wrap justify-end gap-1.5">
-                      {c.status === 'pending' && (
-                        <>
+            {cards.map((c) => {
+              const isBusy = loadingActionId?.startsWith(`${c.id}:`);
+              return (
+                <tr key={c.id}>
+                  <td className="px-4 py-3 text-xs font-medium">{c.ownerLabel}</td>
+                  <td className="px-4 py-3">
+                    <div className="font-mono-tabular text-xs font-bold">{c.maskedPanSim}</div>
+                    <div className="text-xs text-[#64748B]">{c.tierLabel}</div>
+                  </td>
+                  <td className="px-4 py-3 font-mono-tabular text-xs">
+                    {(c.dailyLimitCents / 100).toLocaleString('fr-FR')} /{' '}
+                    {(c.monthlyLimitCents / 100).toLocaleString('fr-FR')}
+                  </td>
+                  <td className="px-4 py-3">
+                    <StatusText status={c.status} />
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    {canWrite && (
+                      <div className="inline-flex flex-wrap justify-end gap-1.5">
+                        {c.status === 'pending' && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleDecision(c.id, 'approve')}
+                              className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                            >
+                              Approuver
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleDecision(c.id, 'reject')}
+                              className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                            >
+                              Refuser
+                            </button>
+                          </>
+                        )}
+                        {c.status === 'active' && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleDecision(c.id, 'block')}
+                              className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                            >
+                              Bloquer
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleDecision(c.id, 'deactivate')}
+                              className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                            >
+                              Inactiver
+                            </button>
+                          </>
+                        )}
+                        {c.status === 'blocked' && (
                           <button
                             type="button"
-                            onClick={() => handleDecision(c.id, 'approve')}
-                            className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
+                            disabled={isBusy}
+                            onClick={() => handleDecision(c.id, 'unblock')}
+                            className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
                           >
-                            Approuver
+                            Débloquer
                           </button>
+                        )}
+                        {c.status === 'deactivated' && (
                           <button
                             type="button"
-                            onClick={() => handleDecision(c.id, 'reject')}
-                            className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
+                            disabled={isBusy}
+                            onClick={() => handleDecision(c.id, 'activate')}
+                            className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
                           >
-                            Refuser
+                            Activer
                           </button>
-                        </>
-                      )}
-                      {c.status === 'active' && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleDecision(c.id, 'block')}
-                            className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
-                          >
-                            Bloquer
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDecision(c.id, 'deactivate')}
-                            className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
-                          >
-                            Désactiver
-                          </button>
-                        </>
-                      )}
-                      {c.status === 'blocked' && (
+                        )}
                         <button
                           type="button"
-                          onClick={() => handleDecision(c.id, 'unblock')}
-                          className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
+                          onClick={() => {
+                            setEditingLimitsId(c.id);
+                            setDailyLimit(String(c.dailyLimitCents / 100));
+                            setMonthlyLimit(String(c.monthlyLimitCents / 100));
+                          }}
+                          className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
                         >
-                          Débloquer
+                          Plafonds
                         </button>
-                      )}
-                      {c.status === 'deactivated' && (
-                        <button
-                          type="button"
-                          onClick={() => handleDecision(c.id, 'activate')}
-                          className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
-                        >
-                          Activer
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingLimitsId(c.id);
-                          setDailyLimit(String(c.dailyLimitCents / 100));
-                          setMonthlyLimit(String(c.monthlyLimitCents / 100));
-                        }}
-                        className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
-                      >
-                        Plafonds
-                      </button>
-                    </div>
-                  )}
-                </td>
-              </tr>
-            ))}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -237,6 +373,7 @@ export function AdminTransactionsView({
   const [minAmount, setMinAmount] = useState('');
   const [maxAmount, setMaxAmount] = useState('');
   const [feedback, setFeedback] = useState('');
+  const [loadingTxId, setLoadingTxId] = useState<string | null>(null);
 
   const clientOptions = useMemo(() => {
     const labels = new Set<string>();
@@ -283,6 +420,7 @@ export function AdminTransactionsView({
 
   const handleDecision = async (id: string, decision: 'approve' | 'reject' | 'cancel') => {
     setFeedback('');
+    setLoadingTxId(id);
     try {
       const noteMap = {
         approve: 'Opération approuvée par l’administration',
@@ -296,12 +434,15 @@ export function AdminTransactionsView({
       await onRefresh();
       setFeedback(`Décision « ${decision} » appliquée à la transaction et synchronisée.`);
     } catch (err: any) {
-      setFeedback(err.message);
+      setFeedback(err.message || 'Impossible de traiter la transaction.');
+    } finally {
+      setLoadingTxId(null);
     }
   };
 
   const handleRegularize = async (id: string) => {
     setFeedback('');
+    setLoadingTxId(id);
     try {
       await apiRequest(`/api/admin/transactions/${id}/regularize`, {
         method: 'POST',
@@ -310,7 +451,9 @@ export function AdminTransactionsView({
       await onRefresh();
       setFeedback('Nouvelle écriture de régularisation émise (opération originale conservée).');
     } catch (err: any) {
-      setFeedback(err.message);
+      setFeedback(err.message || 'Impossible de régulariser la transaction.');
+    } finally {
+      setLoadingTxId(null);
     }
   };
 
@@ -326,8 +469,16 @@ export function AdminTransactionsView({
       </div>
 
       {feedback && (
-        <div className="rounded-lg border border-slate-300 bg-[#F4F6F9] px-4 py-3 text-sm text-[#0B1F3A] dark:border-slate-700 dark:bg-[#142D4E] dark:text-white">
-          {feedback}
+        <div className="sticky top-2 z-30 flex items-center justify-between gap-3 rounded-lg border border-slate-300 bg-[#F4F6F9] px-4 py-3 text-xs font-medium text-[#0B1F3A] shadow-sm sm:text-sm dark:border-slate-700 dark:bg-[#142D4E] dark:text-white">
+          <span>{feedback}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback('')}
+            aria-label="Fermer la notification"
+            className="shrink-0 rounded p-1 hover:bg-slate-200 dark:hover:bg-slate-700"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
@@ -425,7 +576,107 @@ export function AdminTransactionsView({
         </div>
       </div>
 
-      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+      {/* Mobile stacked cards for Transactions */}
+      <div className="space-y-3 md:hidden">
+        {filtered.length === 0 ? (
+          <div className="rounded-lg border border-slate-200 bg-white p-6 text-center text-xs text-[#64748B] dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+            Aucune transaction ne correspond aux critères sélectionnés.
+          </div>
+        ) : (
+          filtered.map((t) => {
+            const isBusy = loadingTxId === t.id;
+            return (
+              <div
+                key={t.id}
+                className="space-y-2.5 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono-tabular text-xs font-bold text-[#0B1F3A] dark:text-white">
+                      {t.reference}
+                    </div>
+                    <div className="text-[11px] text-[#64748B]">
+                      {new Date(t.createdAt).toLocaleString('fr-FR')}
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <div className="font-mono-tabular text-sm font-bold text-[#0B1F3A] dark:text-white">
+                      {formatMoney(t.amountCents, t.currency)}
+                    </div>
+                    <StatusText status={t.status} />
+                  </div>
+                </div>
+
+                <div className="border-y border-slate-100 py-2 text-xs dark:border-slate-800">
+                  <div className="font-semibold text-[#0B1F3A] dark:text-white">
+                    {t.ownerLabel} · {TX_TYPE_LABELS[t.operationType]}
+                  </div>
+                  <div className="text-[#64748B]">{t.description}</div>
+                  {(t.beneficiaryFullName || t.iban) && (
+                    <div className="mt-1 break-all text-[11px] text-[#64748B] dark:text-slate-300">
+                      {t.beneficiaryFullName ? `${t.beneficiaryFullName} ` : ''}
+                      {t.iban ? `· ${t.iban}` : ''}
+                    </div>
+                  )}
+                  {t.verificationState && t.status !== 'completed' && (
+                    <div className="mt-1 font-mono-tabular text-[11px] font-semibold">
+                      Progression : {t.verificationState.progressPercent} %
+                    </div>
+                  )}
+                </div>
+
+                {canWrite && (
+                  <div className="flex flex-wrap gap-2">
+                    {(t.status === 'pending' || t.status === 'processing') && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleDecision(t.id, 'approve')}
+                          className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                        >
+                          Approuver
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleDecision(t.id, 'reject')}
+                          className="rounded bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                        >
+                          Refuser
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleDecision(t.id, 'cancel')}
+                          className="rounded bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                        >
+                          Annuler
+                        </button>
+                      </>
+                    )}
+                    {t.status === 'completed' &&
+                      !t.reversedByTxId &&
+                      t.operationType !== 'regularization' && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleRegularize(t.id)}
+                          className="rounded bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                        >
+                          Régulariser
+                        </button>
+                      )}
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Desktop table for Transactions */}
+      <div className="hidden overflow-x-auto rounded-lg border border-slate-200 bg-white md:block dark:border-slate-800 dark:bg-[#0B1F3A]/40">
         <table className="w-full min-w-[780px] text-left text-sm">
           <thead className="border-b border-slate-200 bg-[#F4F6F9] text-xs text-[#64748B] dark:border-slate-800 dark:bg-[#0B1F3A]">
             <tr>
@@ -445,98 +696,105 @@ export function AdminTransactionsView({
                 </td>
               </tr>
             ) : (
-              filtered.map((t) => (
-                <tr key={t.id}>
-                  <td className="px-4 py-3">
-                    <div className="font-mono-tabular text-xs font-semibold">{t.reference}</div>
-                    <div className="text-[11px] text-[#64748B]">
-                      {new Date(t.createdAt).toLocaleString('fr-FR')}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-xs font-medium">{t.ownerLabel}</td>
-                  <td className="px-4 py-3">
-                    <div className="text-xs font-semibold">{TX_TYPE_LABELS[t.operationType]}</div>
-                    <div className="text-xs text-[#64748B]">{t.description}</div>
-                    {(t.beneficiaryFullName || t.bankName || t.iban || t.bicSwift) && (
-                      <div className="mt-1 space-y-0.5 text-[11px] text-[#64748B] dark:text-slate-300">
-                        {t.beneficiaryFullName && (
-                          <div>
-                            {t.beneficiaryFullName}
-                            {t.bankName ? ` · ${t.bankName}` : ''}
-                            {t.bankCountry ? ` (${t.bankCountry})` : ''}
-                          </div>
-                        )}
-                        {(t.iban || t.bicSwift) && (
-                          <div className="font-mono-tabular">
-                            {t.iban ? `IBAN ${t.iban}` : ''}
-                            {t.iban && t.bicSwift ? ' · ' : ''}
-                            {t.bicSwift ? `BIC ${t.bicSwift}` : ''}
-                          </div>
-                        )}
+              filtered.map((t) => {
+                const isBusy = loadingTxId === t.id;
+                return (
+                  <tr key={t.id}>
+                    <td className="px-4 py-3">
+                      <div className="font-mono-tabular text-xs font-semibold">{t.reference}</div>
+                      <div className="text-[11px] text-[#64748B]">
+                        {new Date(t.createdAt).toLocaleString('fr-FR')}
                       </div>
-                    )}
-                    {t.reviewNote && (
-                      <div className="mt-1 text-[11px] text-[#64748B]">Note : {t.reviewNote}</div>
-                    )}
-                  </td>
-                  <td className="px-4 py-3">
-                    <StatusText status={t.status} />
-                    {t.verificationState && t.status !== 'completed' && (
-                      <div className="mt-1 font-mono-tabular text-[11px] font-semibold text-[#0B1F3A] dark:text-slate-200">
-                        Progression : {t.verificationState.progressPercent} %
-                      </div>
-                    )}
-                    {t.pendingReason && (
-                      <div className="mt-0.5 text-[11px] text-[#64748B]">{t.pendingReason}</div>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 text-right font-mono-tabular font-semibold">
-                    {formatMoney(t.amountCents, t.currency)}
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    {canWrite && (
-                      <div className="inline-flex flex-wrap justify-end gap-1.5">
-                        {(t.status === 'pending' || t.status === 'processing') && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleDecision(t.id, 'approve')}
-                              className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
-                            >
-                              Approuver
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDecision(t.id, 'reject')}
-                              className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
-                            >
-                              Refuser
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDecision(t.id, 'cancel')}
-                              className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
-                            >
-                              Annuler
-                            </button>
-                          </>
-                        )}
-                        {t.status === 'completed' &&
-                          !t.reversedByTxId &&
-                          t.operationType !== 'regularization' && (
-                            <button
-                              type="button"
-                              onClick={() => handleRegularize(t.id)}
-                              className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
-                            >
-                              Régulariser
-                            </button>
+                    </td>
+                    <td className="px-4 py-3 text-xs font-medium">{t.ownerLabel}</td>
+                    <td className="px-4 py-3">
+                      <div className="text-xs font-semibold">{TX_TYPE_LABELS[t.operationType]}</div>
+                      <div className="text-xs text-[#64748B]">{t.description}</div>
+                      {(t.beneficiaryFullName || t.bankName || t.iban || t.bicSwift) && (
+                        <div className="mt-1 space-y-0.5 text-[11px] text-[#64748B] dark:text-slate-300">
+                          {t.beneficiaryFullName && (
+                            <div>
+                              {t.beneficiaryFullName}
+                              {t.bankName ? ` · ${t.bankName}` : ''}
+                              {t.bankCountry ? ` (${t.bankCountry})` : ''}
+                            </div>
                           )}
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              ))
+                          {(t.iban || t.bicSwift) && (
+                            <div className="font-mono-tabular">
+                              {t.iban ? `IBAN ${t.iban}` : ''}
+                              {t.iban && t.bicSwift ? ' · ' : ''}
+                              {t.bicSwift ? `BIC ${t.bicSwift}` : ''}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {t.reviewNote && (
+                        <div className="mt-1 text-[11px] text-[#64748B]">Note : {t.reviewNote}</div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <StatusText status={t.status} />
+                      {t.verificationState && t.status !== 'completed' && (
+                        <div className="mt-1 font-mono-tabular text-[11px] font-semibold text-[#0B1F3A] dark:text-slate-200">
+                          Progression : {t.verificationState.progressPercent} %
+                        </div>
+                      )}
+                      {t.pendingReason && (
+                        <div className="mt-0.5 text-[11px] text-[#64748B]">{t.pendingReason}</div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono-tabular font-semibold">
+                      {formatMoney(t.amountCents, t.currency)}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {canWrite && (
+                        <div className="inline-flex flex-wrap justify-end gap-1.5">
+                          {(t.status === 'pending' || t.status === 'processing') && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleDecision(t.id, 'approve')}
+                                className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                              >
+                                Approuver
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleDecision(t.id, 'reject')}
+                                className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                              >
+                                Refuser
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleDecision(t.id, 'cancel')}
+                                className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                              >
+                                Annuler
+                              </button>
+                            </>
+                          )}
+                          {t.status === 'completed' &&
+                            !t.reversedByTxId &&
+                            t.operationType !== 'regularization' && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleRegularize(t.id)}
+                                className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                              >
+                                Régulariser
+                              </button>
+                            )}
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
@@ -556,6 +814,7 @@ export function AdminFinancingView({
 }) {
   const [comments, setComments] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState('');
+  const [loadingId, setLoadingId] = useState<string | null>(null);
 
   const handleDecision = async (
     id: string,
@@ -563,6 +822,7 @@ export function AdminFinancingView({
     disburseToAccount = false
   ) => {
     setFeedback('');
+    setLoadingId(id);
     try {
       const res = await apiRequest<{
         creditedAmountCents?: number | null;
@@ -587,7 +847,9 @@ export function AdminFinancingView({
         setFeedback('Dossier de financement mis à jour.');
       }
     } catch (err: any) {
-      setFeedback(err.message);
+      setFeedback(err.message || 'Impossible de mettre à jour le financement.');
+    } finally {
+      setLoadingId(null);
     }
   };
 
@@ -603,8 +865,16 @@ export function AdminFinancingView({
       </div>
 
       {feedback && (
-        <div className="rounded-lg border border-slate-300 bg-[#F4F6F9] px-4 py-3 text-sm text-[#0B1F3A] dark:border-slate-700 dark:bg-[#142D4E] dark:text-white">
-          {feedback}
+        <div className="sticky top-2 z-30 flex items-center justify-between gap-3 rounded-lg border border-slate-300 bg-[#F4F6F9] px-4 py-3 text-xs font-medium text-[#0B1F3A] shadow-sm sm:text-sm dark:border-slate-700 dark:bg-[#142D4E] dark:text-white">
+          <span>{feedback}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback('')}
+            aria-label="Fermer la notification"
+            className="shrink-0 rounded p-1 hover:bg-slate-200 dark:hover:bg-slate-700"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
@@ -614,72 +884,78 @@ export function AdminFinancingView({
             Aucune demande de financement soumise.
           </div>
         ) : (
-          financing.map((f) => (
-            <div
-              key={f.id}
-              className="space-y-3 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="font-mono-tabular text-xs text-[#64748B]">
-                    {f.reference} · {f.ownerLabel}
+          financing.map((f) => {
+            const isBusy = loadingId === f.id;
+            return (
+              <div
+                key={f.id}
+                className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-mono-tabular text-xs text-[#64748B]">
+                      {f.reference} · {f.ownerLabel}
+                    </div>
+                    <div className="font-display text-lg font-bold">
+                      {formatMoney(f.amountCents, f.currency)} sur {f.durationMonths} mois
+                    </div>
                   </div>
-                  <div className="font-display text-lg font-bold">
-                    {formatMoney(f.amountCents, f.currency)} sur {f.durationMonths} mois
-                  </div>
+                  <StatusText status={f.status} customLabel={FINANCING_STATUS_LABELS[f.status]} />
                 </div>
-                <StatusText status={f.status} customLabel={FINANCING_STATUS_LABELS[f.status]} />
-              </div>
-              <div className="text-sm text-[#0B1F3A] dark:text-slate-200">
-                <span className="font-semibold">Motif :</span> {f.purpose} ·{' '}
-                <span className="font-semibold">Profession :</span> {f.employmentInfo} (Revenu mensuel déclaré :{' '}
-                {formatMoney(f.monthlyIncomeCents, f.currency)}/mois)
-              </div>
+                <div className="text-sm text-[#0B1F3A] dark:text-slate-200">
+                  <span className="font-semibold">Motif :</span> {f.purpose} ·{' '}
+                  <span className="font-semibold">Profession :</span> {f.employmentInfo} (Revenu mensuel déclaré :{' '}
+                  {formatMoney(f.monthlyIncomeCents, f.currency)}/mois)
+                </div>
 
-              {canWrite && (
-                <div className="flex flex-wrap items-center gap-2 pt-2">
-                  {f.status === 'approved' || f.status === 'completed' || f.status === 'rejected' ? (
-                    <span className="text-xs font-semibold text-[#64748B] dark:text-slate-300">
-                      Décision définitive enregistrée ({FINANCING_STATUS_LABELS[f.status]}).
-                    </span>
-                  ) : (
-                    <>
-                      <input
-                        type="text"
-                        placeholder="Commentaire administratif..."
-                        value={comments[f.id] ?? f.adminComment}
-                        onChange={(e) => setComments((prev) => ({ ...prev, [f.id]: e.target.value }))}
-                        className="min-w-[200px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-[#0B1F3A]"
-                      />
-                      {f.status !== 'under_review' && (
+                {canWrite && (
+                  <div className="flex flex-wrap items-center gap-2 pt-2">
+                    {f.status === 'approved' || f.status === 'completed' || f.status === 'rejected' ? (
+                      <span className="text-xs font-semibold text-[#64748B] dark:text-slate-300">
+                        Décision définitive enregistrée ({FINANCING_STATUS_LABELS[f.status]}).
+                      </span>
+                    ) : (
+                      <>
+                        <input
+                          type="text"
+                          placeholder="Commentaire administratif..."
+                          value={comments[f.id] ?? f.adminComment}
+                          onChange={(e) => setComments((prev) => ({ ...prev, [f.id]: e.target.value }))}
+                          className="w-full min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs sm:min-w-[200px] dark:border-slate-700 dark:bg-[#0B1F3A]"
+                        />
+                        {f.status !== 'under_review' && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleDecision(f.id, 'under_review')}
+                            className="rounded border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-[#F4F6F9] disabled:opacity-60 dark:border-slate-700"
+                          >
+                            Mettre à l’examen
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => handleDecision(f.id, 'under_review')}
-                          className="rounded border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
+                          disabled={isBusy}
+                          onClick={() => handleDecision(f.id, 'approved', true)}
+                          className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
                         >
-                          Mettre à l’examen
+                          {isBusy ? 'Traitement...' : 'Approuver & Verser'}
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleDecision(f.id, 'approved', true)}
-                        className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-                      >
-                        Approuver &amp; Verser
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDecision(f.id, 'rejected')}
-                        className="rounded bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
-                      >
-                        Refuser
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-          ))
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleDecision(f.id, 'rejected')}
+                          className="rounded bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                        >
+                          Refuser
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })
         )}
       </div>
     </div>

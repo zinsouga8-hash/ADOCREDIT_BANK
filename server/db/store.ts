@@ -823,12 +823,16 @@ class BankStore {
     await pool.query(`UPDATE sessions SET revoked_at = NOW() WHERE id = $1`, [sessionId]);
   }
 
-  async revokeOtherSessions(userId: string, currentSessionId: string): Promise<void> {
+  async revokeOtherSessions(userId: string, currentSessionId?: string | null): Promise<void> {
     if (!isPostgresConfigured) {
       await this.withLocalLock((s) => {
         const now = new Date().toISOString();
         for (const sess of s.sessions) {
-          if (sess.userId === userId && sess.id !== currentSessionId && !sess.revokedAt) {
+          if (
+            sess.userId === userId &&
+            (!currentSessionId || sess.id !== currentSessionId) &&
+            !sess.revokedAt
+          ) {
             sess.revokedAt = now;
           }
         }
@@ -836,6 +840,13 @@ class BankStore {
       return;
     }
     const pool = await this.getPool();
+    if (!currentSessionId) {
+      await pool.query(
+        `UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
+        [userId]
+      );
+      return;
+    }
     await pool.query(
       `UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL`,
       [userId, currentSessionId]

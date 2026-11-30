@@ -85,9 +85,9 @@ export function generateSimAccountNumber(): string {
 }
 
 export function generateCustomAccountIdentifier(): string {
-  // Identifiant fictif personnalisé : préfixe FR, chiffres fixes 76, suivi de 19 chiffres aléatoires
+  // Identifiant fictif personnalisé : préfixe FR, chiffres fixes 76, suivi de 17 chiffres aléatoires
   let digits = '';
-  for (let i = 0; i < 19; i++) {
+  for (let i = 0; i < 17; i++) {
     digits += String(crypto.randomInt(0, 10));
   }
   return `FR76${digits}`;
