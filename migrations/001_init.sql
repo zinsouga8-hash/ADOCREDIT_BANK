@@ -242,8 +242,9 @@ CREATE TABLE IF NOT EXISTS public_loan_requests (
   amount_cents BIGINT NOT NULL CHECK (amount_cents > 0),
   currency VARCHAR(8) NOT NULL DEFAULT 'EUR',
   duration_months INTEGER NOT NULL CHECK (duration_months > 0),
-  annual_rate_percent NUMERIC(6, 2) NOT NULL DEFAULT 3.90,
+  annual_rate_percent NUMERIC(6, 2) NOT NULL DEFAULT 2.00,
   estimated_monthly_cents BIGINT NOT NULL DEFAULT 0,
+  monthly_income_cents BIGINT NOT NULL DEFAULT 0,
   message TEXT NOT NULL DEFAULT '',
   status VARCHAR(24) NOT NULL DEFAULT 'new', -- new | contacted | approved | rejected
   admin_comment TEXT NOT NULL DEFAULT '',
@@ -252,6 +253,7 @@ CREATE TABLE IF NOT EXISTS public_loan_requests (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE public_loan_requests ADD COLUMN IF NOT EXISTS monthly_income_cents BIGINT NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_public_loans_created ON public_loan_requests(created_at DESC);
 
 -- 8. NOTIFICATIONS, DOCUMENTS & ASSISTANCE ZOHO MAIL

@@ -2506,6 +2506,7 @@ class BankStore {
       durationMonths: Number(r.duration_months),
       annualRatePercent: Number(r.annual_rate_percent),
       estimatedMonthlyCents: Number(r.estimated_monthly_cents),
+      monthlyIncomeCents: Number(r.monthly_income_cents ?? 0),
       message: r.message || '',
       status: r.status as PublicLoanRequestStatus,
       adminComment: r.admin_comment || '',
@@ -2538,8 +2539,8 @@ class BankStore {
       `INSERT INTO public_loan_requests (
          reference, full_name, email, phone, offer_id, offer_title,
          amount_cents, currency, duration_months, annual_rate_percent,
-         estimated_monthly_cents, message, status
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+         estimated_monthly_cents, monthly_income_cents, message, status
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
       [
         input.reference,
         input.fullName,
@@ -2552,6 +2553,7 @@ class BankStore {
         input.durationMonths,
         input.annualRatePercent,
         input.estimatedMonthlyCents,
+        input.monthlyIncomeCents,
         input.message,
         input.status,
       ]

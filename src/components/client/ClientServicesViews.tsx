@@ -4,9 +4,11 @@ import {
   CURRENCY_LIST,
   CurrencyCode,
   FINANCING_STATUS_LABELS,
+  FIXED_LOAN_ANNUAL_RATE_PERCENT,
   SUPPORT_EMAIL,
   TX_STATUS_LABELS,
   TX_TYPE_LABELS,
+  computeMonthlyLoanPaymentCents,
   formatMoney,
 } from '../../shared/banking.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
@@ -330,11 +332,16 @@ export function FinancingView({
   const [durationMonths, setDurationMonths] = useState('24');
   const [purpose, setPurpose] = useState('Financement équipement professionnel');
   const [employmentInfo, setEmploymentInfo] = useState('Cadre / Entrepreneur');
-  const [monthlyIncome, setMonthlyIncome] = useState('65000');
+  const [monthlyIncome, setMonthlyIncome] = useState('');
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState('');
 
   const submitRequest = async (saveAsDraft: boolean) => {
+    const parsedIncome = Number(monthlyIncome);
+    if (!Number.isFinite(parsedIncome) || parsedIncome <= 0) {
+      setFeedback('Veuillez renseigner le montant de votre revenu mensuel.');
+      return;
+    }
     setLoading(true);
     setFeedback('');
     try {
@@ -347,7 +354,7 @@ export function FinancingView({
           durationMonths: Number(durationMonths),
           purpose,
           employmentInfo,
-          monthlyIncome: Number(monthlyIncome),
+          monthlyIncome: parsedIncome,
           saveAsDraft,
         },
       });
@@ -375,8 +382,11 @@ export function FinancingView({
     }
   };
 
-  const monthlyIndicative =
-    Number(durationMonths) > 0 ? Math.round(((Number(amount) || 0) / Number(durationMonths)) * 100) : 0;
+  const monthlyIndicative = computeMonthlyLoanPaymentCents(
+    Math.max(0, Math.round((Number(amount) || 0) * 100)),
+    FIXED_LOAN_ANNUAL_RATE_PERCENT,
+    Math.max(1, Number(durationMonths) || 1)
+  );
 
   return (
     <div className="space-y-6">
@@ -440,10 +450,13 @@ export function FinancingView({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Revenu mensuel</label>
+              <label className="mb-1 block text-xs font-semibold">Revenu mensuel ({currency}) *</label>
               <input
                 type="number"
-                min="0"
+                min="1"
+                step="any"
+                required
+                placeholder="Ex : 2500"
                 value={monthlyIncome}
                 onChange={(e) => setMonthlyIncome(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-tabular text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
@@ -487,7 +500,7 @@ export function FinancingView({
           </div>
 
           <div className="rounded-lg bg-[#F4F6F9] p-3 text-xs text-[#0B1F3A] dark:bg-[#142D4E] dark:text-slate-200">
-            Mensualité indicative estimée (hors intérêts) :{' '}
+            Mensualité estimée (taux d’intérêt de 2,00 %) :{' '}
             <span className="font-mono-tabular font-bold">
               {formatMoney(monthlyIndicative, currency)} / mois
             </span>

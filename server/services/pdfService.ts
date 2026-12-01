@@ -245,6 +245,7 @@ export function generateFinancingPdf(params: {
       ['Demandeur', `${params.clientName} (${params.clientCode})`],
       ['Montant souhaité', formatMoney(params.amountCents, params.currency)],
       ['Durée souhaitée', `${params.durationMonths} mois`],
+      ['Taux d’intérêt annuel', '2,00 %'],
       ['Revenu mensuel déclaré', formatMoney(params.monthlyIncomeCents, params.currency)],
       ['Situation professionnelle', params.employmentInfo],
       ['Motif du financement', params.purpose],

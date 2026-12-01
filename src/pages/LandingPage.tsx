@@ -47,6 +47,7 @@ export function LandingPage({
   const [loanFullName, setLoanFullName] = useState('');
   const [loanEmail, setLoanEmail] = useState('');
   const [loanPhone, setLoanPhone] = useState('');
+  const [loanMonthlyIncome, setLoanMonthlyIncome] = useState('');
   const [loanMessage, setLoanMessage] = useState('');
   const [loanSubmitting, setLoanSubmitting] = useState(false);
   const [loanError, setLoanError] = useState('');
@@ -55,6 +56,7 @@ export function LandingPage({
     message: string;
     offerTitle: string;
     amountCents: number;
+    monthlyIncomeCents: number;
     currency: CurrencyCode;
     durationMonths: number;
     estimatedMonthlyCents: number;
@@ -101,6 +103,11 @@ export function LandingPage({
       setLoanError('Veuillez saisir un montant valide pour votre simulation de prêt.');
       return;
     }
+    const parsedMonthlyIncome = Number(loanMonthlyIncome);
+    if (!Number.isFinite(parsedMonthlyIncome) || parsedMonthlyIncome <= 0) {
+      setLoanError('Veuillez renseigner le montant de votre revenu mensuel.');
+      return;
+    }
     setLoanSubmitting(true);
     try {
       const res = await apiRequest<{
@@ -109,6 +116,7 @@ export function LandingPage({
           reference: string;
           offerTitle: string;
           amountCents: number;
+          monthlyIncomeCents: number;
           currency: CurrencyCode;
           durationMonths: number;
           estimatedMonthlyCents: number;
@@ -121,6 +129,7 @@ export function LandingPage({
           phone: loanPhone.trim(),
           offerId: simOfferId,
           amount: parsedAmount,
+          monthlyIncome: parsedMonthlyIncome,
           currency: simCurrency,
           durationMonths: parsedDuration,
           message: loanMessage.trim(),
@@ -131,6 +140,7 @@ export function LandingPage({
         message: res.message,
         offerTitle: res.loanRequest.offerTitle,
         amountCents: res.loanRequest.amountCents,
+        monthlyIncomeCents: res.loanRequest.monthlyIncomeCents ?? Math.round(parsedMonthlyIncome * 100),
         currency: res.loanRequest.currency,
         durationMonths: res.loanRequest.durationMonths,
         estimatedMonthlyCents: res.loanRequest.estimatedMonthlyCents,
@@ -497,7 +507,7 @@ export function LandingPage({
                   <div className="flex items-center justify-between text-xs text-[#64748B] dark:text-slate-300">
                     <span>{activeOffer.title}</span>
                     <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                      {activeRateCfg.annualRatePercent.toFixed(2).replace('.', ',')} % TAEG indicatif
+                      Taux d’intérêt de {activeRateCfg.annualRatePercent.toFixed(2).replace('.', ',')} %
                     </span>
                   </div>
                   <div className="mt-2 font-mono-tabular text-2xl font-bold text-[#0B1F3A] dark:text-white">
@@ -551,7 +561,13 @@ export function LandingPage({
                           </span>
                         </div>
                         <div className="flex justify-between">
-                          <span className="text-[#64748B] dark:text-slate-400">Mensualité indicative</span>
+                          <span className="text-[#64748B] dark:text-slate-400">Revenu mensuel déclaré</span>
+                          <span className="font-mono-tabular font-semibold">
+                            {formatMoney(loanSubmittedRef.monthlyIncomeCents, loanSubmittedRef.currency)} / mois
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[#64748B] dark:text-slate-400">Mensualité indicative (2,00 %)</span>
                           <span className="font-mono-tabular font-bold text-emerald-700 dark:text-emerald-400">
                             {formatMoney(loanSubmittedRef.estimatedMonthlyCents, loanSubmittedRef.currency)}
                           </span>
@@ -618,6 +634,21 @@ export function LandingPage({
                           className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1F3A] focus:border-[#0B1F3A] focus:outline-none dark:border-slate-700 dark:bg-[#0B1F3A] dark:text-white"
                         />
                       </div>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-[#0B1F3A] dark:text-slate-200">
+                        Revenu mensuel ({simCurrency}) *
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="any"
+                        required
+                        value={loanMonthlyIncome}
+                        onChange={(e) => setLoanMonthlyIncome(e.target.value)}
+                        placeholder="Ex : 2500"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-tabular text-sm font-semibold text-[#0B1F3A] focus:border-[#0B1F3A] focus:outline-none dark:border-slate-700 dark:bg-[#0B1F3A] dark:text-white"
+                      />
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-[#0B1F3A] dark:text-slate-200">
@@ -915,7 +946,7 @@ export function LandingPage({
               </div>
 
               <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200">
-                {selectedOffer.disclaimer} ADOCREDIT BANK est une plateforme de banque numérique technique et ne constitue pas un établissement de crédit agréé.
+                {selectedOffer.disclaimer}
               </div>
             </div>
 

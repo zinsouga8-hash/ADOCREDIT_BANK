@@ -211,6 +211,7 @@ export interface DbPublicLoanRequest {
   durationMonths: number;
   annualRatePercent: number;
   estimatedMonthlyCents: number;
+  monthlyIncomeCents: number;
   message: string;
   status: PublicLoanRequestStatus;
   adminComment: string;

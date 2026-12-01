@@ -39,6 +39,7 @@ const publicLoanSchema = z.object({
   phone: z.string().trim().min(6, 'Numéro de téléphone requis').max(40),
   offerId: z.enum(['personal', 'auto', 'mortgage', 'student', 'business']),
   amount: z.number().positive('Montant invalide').max(50_000_000),
+  monthlyIncome: z.number().positive('Veuillez renseigner votre revenu mensuel.').max(50_000_000),
   currency: z.enum(['EUR', 'USD', 'GBP', 'CHF', 'MUR']).default('EUR'),
   durationMonths: z.number().int().min(3).max(360),
   message: z.string().trim().max(800).optional().default(''),
@@ -163,6 +164,7 @@ async function startServer() {
       const offer = FINANCING_OFFERS.find((o) => o.id === d.offerId) || FINANCING_OFFERS[0];
       const rateConfig = FINANCING_OFFER_RATES[offer.id] || FINANCING_OFFER_RATES.personal;
       const amountCents = Math.round(d.amount * 100);
+      const monthlyIncomeCents = Math.round(d.monthlyIncome * 100);
       const estimatedMonthlyCents = computeMonthlyLoanPaymentCents(
         amountCents,
         rateConfig.annualRatePercent,
@@ -178,6 +180,7 @@ async function startServer() {
         offerId: offer.id,
         offerTitle: offer.title,
         amountCents,
+        monthlyIncomeCents,
         currency: d.currency as CurrencyCode,
         durationMonths: d.durationMonths,
         annualRatePercent: rateConfig.annualRatePercent,
@@ -199,6 +202,7 @@ async function startServer() {
           reference: record.reference,
           offerId: record.offerId,
           amountCents: record.amountCents,
+          monthlyIncomeCents: record.monthlyIncomeCents,
           currency: record.currency,
           durationMonths: record.durationMonths,
         },
@@ -210,7 +214,7 @@ async function startServer() {
           userId: superAdmin.id,
           category: 'financing',
           title: `Nouvelle demande de prêt visiteur (${record.reference})`,
-          message: `${record.fullName} (${record.email} / ${record.phone}) — ${record.offerTitle} : ${formatMoney(record.amountCents, record.currency)} sur ${record.durationMonths} mois.`,
+          message: `${record.fullName} (${record.email} / ${record.phone}) — ${record.offerTitle} : ${formatMoney(record.amountCents, record.currency)} sur ${record.durationMonths} mois · Revenu mensuel déclaré : ${formatMoney(record.monthlyIncomeCents, record.currency)}.`,
           emailSent: false,
         });
       }
@@ -231,9 +235,11 @@ async function startServer() {
             { label: 'Demandeur', value: record.fullName },
             { label: 'E-mail', value: record.email },
             { label: 'Téléphone', value: record.phone },
+            { label: 'Revenu mensuel déclaré', value: formatMoney(record.monthlyIncomeCents, record.currency) },
             { label: 'Type de prêt', value: record.offerTitle },
             { label: 'Montant souhaité', value: formatMoney(record.amountCents, record.currency) },
             { label: 'Durée', value: `${record.durationMonths} mois` },
+            { label: 'Taux d’intérêt fixe', value: `${record.annualRatePercent.toFixed(2).replace('.', ',')} %` },
             { label: 'Mensualité indicative', value: formatMoney(record.estimatedMonthlyCents, record.currency) },
           ],
         }),
@@ -250,7 +256,9 @@ async function startServer() {
             { label: 'Offre', value: record.offerTitle },
             { label: 'Montant', value: formatMoney(record.amountCents, record.currency) },
             { label: 'Durée', value: `${record.durationMonths} mois` },
+            { label: 'Taux d’intérêt fixe', value: `${record.annualRatePercent.toFixed(2).replace('.', ',')} %` },
             { label: 'Mensualité indicative', value: formatMoney(record.estimatedMonthlyCents, record.currency) },
+            { label: 'Revenu mensuel déclaré', value: formatMoney(record.monthlyIncomeCents, record.currency) },
             { label: 'Téléphone de contact', value: record.phone },
           ],
         }),

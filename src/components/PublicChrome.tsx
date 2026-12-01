@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, Mail, MessageCircle, Moon, ShieldCheck, Sun, X } from 'lucide-react';
+import { Mail, MessageCircle, Moon, ShieldCheck, Sun, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../services/apiClient.ts';
 import {
@@ -305,13 +305,6 @@ export function PublicFooter({
                   >
                     Politique de confidentialité &amp; OTP
                   </button>
-                </li>
-                <li className="flex items-start gap-1.5 pt-1 text-[11px] leading-relaxed">
-                  <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0B1F3A] dark:text-slate-300" />
-                  <span>
-                    ADOCREDIT BANK est une plateforme de banque numérique technique et ne constitue
-                    pas un établissement de crédit agréé.
-                  </span>
                 </li>
               </ul>
             </div>

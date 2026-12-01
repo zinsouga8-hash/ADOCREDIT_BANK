@@ -946,7 +946,7 @@ export function AdminFinancingView({
                         {p.fullName} — {formatMoney(p.amountCents, p.currency)} sur {p.durationMonths} mois
                       </div>
                       <div className="mt-1 font-mono-tabular text-xs text-[#64748B]">
-                        Mensualité estimée : {formatMoney(p.estimatedMonthlyCents, p.currency)} / mois (taux indicatif {p.annualRatePercent.toFixed(2)} %)
+                        Mensualité estimée : {formatMoney(p.estimatedMonthlyCents, p.currency)} / mois (taux d’intérêt {p.annualRatePercent.toFixed(2).replace('.', ',')} %) · Revenu mensuel déclaré : {formatMoney(p.monthlyIncomeCents ?? 0, p.currency)} / mois
                       </div>
                     </div>
                     <StatusText status={p.status} customLabel={PUBLIC_LOAN_STATUS_LABELS[p.status]} />

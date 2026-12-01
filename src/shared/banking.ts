@@ -346,15 +346,17 @@ export const PUBLIC_LOAN_STATUS_LABELS: Record<PublicLoanRequestStatus, string> 
   rejected: 'Non retenue',
 };
 
+export const FIXED_LOAN_ANNUAL_RATE_PERCENT = 2;
+
 export const FINANCING_OFFER_RATES: Record<
   string,
   { annualRatePercent: number; minAmountEur: number; maxAmountEur: number; minMonths: number; maxMonths: number; defaultAmountEur: number; defaultMonths: number }
 > = {
-  personal: { annualRatePercent: 3.9, minAmountEur: 1000, maxAmountEur: 75000, minMonths: 12, maxMonths: 84, defaultAmountEur: 15000, defaultMonths: 48 },
-  auto: { annualRatePercent: 3.45, minAmountEur: 3000, maxAmountEur: 100000, minMonths: 12, maxMonths: 72, defaultAmountEur: 22000, defaultMonths: 48 },
-  mortgage: { annualRatePercent: 3.15, minAmountEur: 30000, maxAmountEur: 1500000, minMonths: 60, maxMonths: 300, defaultAmountEur: 250000, defaultMonths: 240 },
-  student: { annualRatePercent: 1.9, minAmountEur: 1500, maxAmountEur: 60000, minMonths: 12, maxMonths: 96, defaultAmountEur: 12000, defaultMonths: 48 },
-  business: { annualRatePercent: 4.1, minAmountEur: 5000, maxAmountEur: 500000, minMonths: 12, maxMonths: 120, defaultAmountEur: 50000, defaultMonths: 60 },
+  personal: { annualRatePercent: FIXED_LOAN_ANNUAL_RATE_PERCENT, minAmountEur: 1000, maxAmountEur: 75000, minMonths: 12, maxMonths: 84, defaultAmountEur: 15000, defaultMonths: 48 },
+  auto: { annualRatePercent: FIXED_LOAN_ANNUAL_RATE_PERCENT, minAmountEur: 3000, maxAmountEur: 100000, minMonths: 12, maxMonths: 72, defaultAmountEur: 22000, defaultMonths: 48 },
+  mortgage: { annualRatePercent: FIXED_LOAN_ANNUAL_RATE_PERCENT, minAmountEur: 30000, maxAmountEur: 1500000, minMonths: 60, maxMonths: 300, defaultAmountEur: 250000, defaultMonths: 240 },
+  student: { annualRatePercent: FIXED_LOAN_ANNUAL_RATE_PERCENT, minAmountEur: 1500, maxAmountEur: 60000, minMonths: 12, maxMonths: 96, defaultAmountEur: 12000, defaultMonths: 48 },
+  business: { annualRatePercent: FIXED_LOAN_ANNUAL_RATE_PERCENT, minAmountEur: 5000, maxAmountEur: 500000, minMonths: 12, maxMonths: 120, defaultAmountEur: 50000, defaultMonths: 60 },
 };
 
 export function computeMonthlyLoanPaymentCents(
@@ -405,7 +407,7 @@ export const FINANCING_OFFERS: FinancingOfferInfo[] = [
     subtitle: 'Projets personnels et trésorerie',
     amountRange: '1 000 € à 75 000 €',
     durationRange: '12 à 84 mois',
-    indicativeRate: 'À partir de 3,90 % TAEG indicatif',
+    indicativeRate: 'Taux d’intérêt de 2,00 %',
     summary:
       'Financement flexible adapté à vos besoins courants, équipements, voyages ou regroupement de dépenses sans justificatif complexe.',
     conditions: [
@@ -421,7 +423,7 @@ export const FINANCING_OFFERS: FinancingOfferInfo[] = [
     subtitle: 'Véhicules neufs, hybrides ou d’occasion',
     amountRange: '3 000 € à 100 000 €',
     durationRange: '12 à 72 mois',
-    indicativeRate: 'À partir de 3,45 % TAEG indicatif',
+    indicativeRate: 'Taux d’intérêt de 2,00 %',
     summary:
       'Solution dédiée à l’acquisition d’un véhicule particulier ou utilitaire, électrique, hybride ou thermique, avec mensualités fixes.',
     conditions: [
@@ -437,7 +439,7 @@ export const FINANCING_OFFERS: FinancingOfferInfo[] = [
     subtitle: 'Acquisition, résidence ou investissement',
     amountRange: '30 000 € à 1 500 000 €',
     durationRange: '60 à 300 mois',
-    indicativeRate: 'À partir de 3,15 % TAEG indicatif',
+    indicativeRate: 'Taux d’intérêt de 2,00 %',
     summary:
       'Accompagnement financier structuré pour vos projets d’achat immobilier, travaux de rénovation ou investissement locatif.',
     conditions: [
@@ -453,11 +455,11 @@ export const FINANCING_OFFERS: FinancingOfferInfo[] = [
     subtitle: 'Études supérieures et mobilité internationale',
     amountRange: '1 500 € à 60 000 €',
     durationRange: '12 à 96 mois',
-    indicativeRate: 'À partir de 1,90 % TAEG indicatif',
+    indicativeRate: 'Taux d’intérêt de 2,00 %',
     summary:
       'Financement préférentiel conçu pour couvrir les frais de scolarité, le logement étudiant et les séjours académiques à l’étranger.',
     conditions: [
-      'Taux indicatif allégé dès 1,90 % pour les cursus supérieurs',
+      'Taux d’intérêt fixe de 2,00 % pour les cursus supérieurs',
       'Enveloppe modulable entre 1 500 € et 60 000 €',
       'Souplesse de durée entre 12 et 96 mois',
     ],
@@ -469,7 +471,7 @@ export const FINANCING_OFFERS: FinancingOfferInfo[] = [
     subtitle: 'Entreprises, indépendants et croissance',
     amountRange: '5 000 € à 500 000 €',
     durationRange: '12 à 120 mois',
-    indicativeRate: 'À partir de 4,10 % TAEG indicatif',
+    indicativeRate: 'Taux d’intérêt de 2,00 %',
     summary:
       'Ligne d’investissement et de trésorerie destinée aux entrepreneurs, PME et professions libérales pour soutenir le développement d’activité.',
     conditions: [

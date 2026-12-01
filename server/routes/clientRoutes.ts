@@ -1026,7 +1026,7 @@ const financingSchema = z.object({
   durationMonths: z.number().int().min(3).max(120),
   purpose: z.string().trim().min(4).max(300),
   employmentInfo: z.string().trim().min(3).max(240),
-  monthlyIncome: z.number().nonnegative().max(10_000_000),
+  monthlyIncome: z.number().positive('Veuillez renseigner votre revenu mensuel.').max(10_000_000),
   saveAsDraft: z.boolean().default(false),
 });
 
@@ -1064,6 +1064,8 @@ router.post('/financing', async (req: AuthRequest, res) => {
         { label: 'Référence dossier', value: reqRecord.reference },
         { label: 'Montant demandé', value: formatMoney(reqRecord.amountCents, reqRecord.currency) },
         { label: 'Durée', value: `${reqRecord.durationMonths} mois` },
+        { label: 'Taux d’intérêt annuel', value: '2,00 %' },
+        { label: 'Revenu mensuel déclaré', value: formatMoney(reqRecord.monthlyIncomeCents, reqRecord.currency) },
         { label: 'Objet', value: reqRecord.purpose },
         { label: 'Statut', value: 'Soumise' },
       ],
