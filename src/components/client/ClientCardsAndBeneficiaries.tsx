@@ -36,7 +36,7 @@ export function CardsView({
   // Merchant Payment form
   const activeCards = cards.filter((c) => c.status === 'active');
   const [payCardId, setPayCardId] = useState(activeCards[0]?.id || '');
-  const [merchantName, setMerchantName] = useState('Boutique Port-Louis');
+  const [merchantName, setMerchantName] = useState('Boutique Champs-Élysées');
   const [payAmount, setPayAmount] = useState('450');
 
   const handleRequestCard = async (e: React.FormEvent) => {
@@ -180,7 +180,7 @@ export function CardsView({
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           {cards.map((card) => {
             const linkedAccount = accounts.find((a) => a.id === card.accountId);
-            const cur = linkedAccount?.currency || 'MUR';
+            const cur = linkedAccount?.currency || 'EUR';
             const cardTxs = transactions.filter((t) => t.cardId === card.id);
             return (
               <div
@@ -358,7 +358,7 @@ export function BeneficiariesView({
   const [bankName, setBankName] = useState('');
   const [country, setCountry] = useState(COUNTRIES[0]);
   const [accountRefSim, setAccountRefSim] = useState('');
-  const [currency, setCurrency] = useState<CurrencyCode>('MUR');
+  const [currency, setCurrency] = useState<CurrencyCode>('EUR');
   const [notes, setNotes] = useState('');
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState('');
@@ -369,7 +369,7 @@ export function BeneficiariesView({
     setBankName('');
     setCountry(COUNTRIES[0]);
     setAccountRefSim('');
-    setCurrency('MUR');
+    setCurrency('EUR');
     setNotes('');
   };
 
@@ -463,7 +463,7 @@ export function BeneficiariesView({
               required
               value={bankName}
               onChange={(e) => setBankName(e.target.value)}
-              placeholder="Ex: Banque Internationale Maurice"
+              placeholder="Ex: BNP Paribas"
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
             />
           </div>
@@ -490,7 +490,7 @@ export function BeneficiariesView({
               required
               value={accountRefSim}
               onChange={(e) => setAccountRefSim(e.target.value)}
-              placeholder="MU00ADOC123456789"
+              placeholder="FR76 1234 5678 9012 3456 7"
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-tabular text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
             />
           </div>

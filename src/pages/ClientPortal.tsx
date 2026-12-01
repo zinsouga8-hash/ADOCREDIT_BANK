@@ -27,6 +27,7 @@ import {
   CurrencyCode,
   TX_TYPE_LABELS,
   convertCents,
+  formatCustomAccountIdentifier,
   formatMoney,
 } from '../shared/banking.ts';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -142,7 +143,7 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
     return () => window.removeEventListener('focus', onFocus);
   }, [loadData]);
 
-  const primaryCurrency: CurrencyCode = user?.preferredCurrency || accounts[0]?.currency || 'MUR';
+  const primaryCurrency: CurrencyCode = user?.preferredCurrency || accounts[0]?.currency || 'EUR';
 
   const { totalAvailableCents, totalLedgerCents } = useMemo(() => {
     let avail = 0;
@@ -512,7 +513,7 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
                             data-no-translate="true"
                             className="break-all font-mono-tabular text-sm font-bold text-[#0B1F3A] sm:text-base dark:text-white"
                           >
-                            {primaryAccount.ibanSim}
+                            {formatCustomAccountIdentifier(primaryAccount.ibanSim)}
                           </div>
                         </div>
                         <button

@@ -6,6 +6,7 @@ import type {
   CurrencyCode,
   FinancingStatus,
   KycIdDocumentType,
+  PublicLoanRequestStatus,
   RoleCode,
   TransactionOperationType,
   TransactionStatus,
@@ -191,6 +192,27 @@ export interface DbFinancingRequest {
   employmentInfo: string;
   monthlyIncomeCents: number;
   status: FinancingStatus;
+  adminComment: string;
+  reviewedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DbPublicLoanRequest {
+  id: string;
+  reference: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  offerId: string;
+  offerTitle: string;
+  amountCents: number;
+  currency: CurrencyCode;
+  durationMonths: number;
+  annualRatePercent: number;
+  estimatedMonthlyCents: number;
+  message: string;
+  status: PublicLoanRequestStatus;
   adminComment: string;
   reviewedBy: string | null;
   createdAt: string;

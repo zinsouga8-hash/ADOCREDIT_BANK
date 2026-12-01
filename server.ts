@@ -3,16 +3,46 @@ import express from 'express';
 import fs from 'fs';
 import helmet from 'helmet';
 import path from 'path';
+import { z } from 'zod';
 import { env, isPostgresConfigured, isSmtpConfigured } from './server/config/env.ts';
 import { bankStore } from './server/db/store.ts';
+import { createRateLimiter, getClientMeta, verifyCsrfHeader } from './server/middleware/security.ts';
 import adminRoutes from './server/routes/adminRoutes.ts';
 import authRoutes from './server/routes/authRoutes.ts';
 import clientRoutes from './server/routes/clientRoutes.ts';
 import { ensureEnvSuperAdmin } from './server/services/adminInit.ts';
+import { sendInstitutionalNotification } from './server/services/emailService.ts';
+import { generateRef } from './server/utils/crypto.ts';
 
-import { SUPPORT_EMAIL, SUPPORT_WHATSAPP_RAW } from './src/shared/banking.ts';
+import {
+  CurrencyCode,
+  FINANCING_OFFERS,
+  FINANCING_OFFER_RATES,
+  SUPPORT_EMAIL,
+  SUPPORT_WHATSAPP_RAW,
+  computeMonthlyLoanPaymentCents,
+  formatMoney,
+} from './src/shared/banking.ts';
 
 dns.setDefaultResultOrder('ipv4first');
+
+const publicLoanLimiter = createRateLimiter({
+  keyPrefix: 'public-loan',
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 15,
+  message: 'Trop de demandes envoyées. Veuillez patienter quelques minutes.',
+});
+
+const publicLoanSchema = z.object({
+  fullName: z.string().trim().min(2, 'Nom complet requis').max(140),
+  email: z.string().trim().email('Adresse e-mail invalide').max(200),
+  phone: z.string().trim().min(6, 'Numéro de téléphone requis').max(40),
+  offerId: z.enum(['personal', 'auto', 'mortgage', 'student', 'business']),
+  amount: z.number().positive('Montant invalide').max(50_000_000),
+  currency: z.enum(['EUR', 'USD', 'GBP', 'CHF', 'MUR']).default('EUR'),
+  durationMonths: z.number().int().min(3).max(360),
+  message: z.string().trim().max(800).optional().default(''),
+});
 
 const ALLOWED_EUROPEAN_LANGS = new Set([
   'fr', 'en', 'es', 'de', 'it', 'pt', 'nl', 'pl', 'ro', 'el', 'sv', 'da', 'fi', 'no',
@@ -120,6 +150,120 @@ async function startServer() {
       texts.map((txt) => (txt.trim() ? translateSingleText(txt, targetLang) : Promise.resolve(txt)))
     );
     res.json({ translations });
+  });
+
+  // Public loan simulator request (no client account required)
+  app.post('/api/public/loan-requests', verifyCsrfHeader, publicLoanLimiter, async (req, res) => {
+    try {
+      const parsed = publicLoanSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Données de demande invalides.' });
+      }
+      const d = parsed.data;
+      const offer = FINANCING_OFFERS.find((o) => o.id === d.offerId) || FINANCING_OFFERS[0];
+      const rateConfig = FINANCING_OFFER_RATES[offer.id] || FINANCING_OFFER_RATES.personal;
+      const amountCents = Math.round(d.amount * 100);
+      const estimatedMonthlyCents = computeMonthlyLoanPaymentCents(
+        amountCents,
+        rateConfig.annualRatePercent,
+        d.durationMonths
+      );
+      const reference = generateRef('PRET');
+
+      const record = await bankStore.createPublicLoanRequest({
+        reference,
+        fullName: d.fullName,
+        email: d.email.toLowerCase(),
+        phone: d.phone,
+        offerId: offer.id,
+        offerTitle: offer.title,
+        amountCents,
+        currency: d.currency as CurrencyCode,
+        durationMonths: d.durationMonths,
+        annualRatePercent: rateConfig.annualRatePercent,
+        estimatedMonthlyCents,
+        message: d.message || '',
+        status: 'new',
+      });
+
+      const meta = getClientMeta(req);
+      await bankStore.recordAuditLog({
+        actorUserId: null,
+        actorEmail: record.email,
+        action: 'public.loan_request_created',
+        operationType: 'financing',
+        outcome: 'success',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        detailsJson: {
+          reference: record.reference,
+          offerId: record.offerId,
+          amountCents: record.amountCents,
+          currency: record.currency,
+          durationMonths: record.durationMonths,
+        },
+      });
+
+      const superAdmin = await bankStore.getSingleSuperAdmin();
+      if (superAdmin) {
+        await bankStore.createNotification({
+          userId: superAdmin.id,
+          category: 'financing',
+          title: `Nouvelle demande de prêt visiteur (${record.reference})`,
+          message: `${record.fullName} (${record.email} / ${record.phone}) — ${record.offerTitle} : ${formatMoney(record.amountCents, record.currency)} sur ${record.durationMonths} mois.`,
+          emailSent: false,
+        });
+      }
+
+      const supportEmail = env.zohoSupportEmail || SUPPORT_EMAIL;
+      void Promise.allSettled([
+        sendInstitutionalNotification({
+          to: supportEmail,
+          replyTo: record.email,
+          subject: `ADOCREDIT BANK — Nouvelle demande de prêt visiteur (${record.reference})`,
+          title: `Demande de prêt enregistrée depuis l'accueil (${record.reference})`,
+          paragraphs: [
+            `Un visiteur a soumis une simulation et demande de prêt sans compte client sur adocreditbank.online.`,
+            record.message ? `Précisions du demandeur : ${record.message}` : 'Aucun commentaire additionnel.',
+          ],
+          summaryRows: [
+            { label: 'Référence', value: record.reference },
+            { label: 'Demandeur', value: record.fullName },
+            { label: 'E-mail', value: record.email },
+            { label: 'Téléphone', value: record.phone },
+            { label: 'Type de prêt', value: record.offerTitle },
+            { label: 'Montant souhaité', value: formatMoney(record.amountCents, record.currency) },
+            { label: 'Durée', value: `${record.durationMonths} mois` },
+            { label: 'Mensualité indicative', value: formatMoney(record.estimatedMonthlyCents, record.currency) },
+          ],
+        }),
+        sendInstitutionalNotification({
+          to: record.email,
+          subject: `ADOCREDIT BANK — Confirmation de votre demande de prêt (${record.reference})`,
+          title: 'Demande de financement bien enregistrée',
+          paragraphs: [
+            `Bonjour ${record.fullName},`,
+            `Nous avons bien enregistré votre simulation et demande de prêt (${record.reference}). Un conseiller ADOCREDIT BANK vous recontactera prochainement par e-mail ou par téléphone.`,
+          ],
+          summaryRows: [
+            { label: 'Référence', value: record.reference },
+            { label: 'Offre', value: record.offerTitle },
+            { label: 'Montant', value: formatMoney(record.amountCents, record.currency) },
+            { label: 'Durée', value: `${record.durationMonths} mois` },
+            { label: 'Mensualité indicative', value: formatMoney(record.estimatedMonthlyCents, record.currency) },
+            { label: 'Téléphone de contact', value: record.phone },
+          ],
+        }),
+      ]);
+
+      res.status(201).json({
+        loanRequest: record,
+        message: `Votre demande de prêt (${record.reference}) a bien été transmise à nos conseillers. Vous serez recontacté au ${record.phone} ou par e-mail à ${record.email}.`,
+      });
+    } catch (err) {
+      console.error('[PUBLIC-LOAN-REQUEST-ERROR]', err);
+      res.status(500).json({ error: 'Impossible d’enregistrer votre demande de prêt pour le moment.' });
+    }
   });
 
   // Healthcheck endpoint for Render & monitoring

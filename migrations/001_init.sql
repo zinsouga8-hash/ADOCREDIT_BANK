@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS users (
   address TEXT NOT NULL,
   password_hash TEXT NOT NULL,
   pin_hash TEXT NOT NULL DEFAULT '',
-  preferred_currency VARCHAR(8) NOT NULL DEFAULT 'MUR',
+  preferred_currency VARCHAR(8) NOT NULL DEFAULT 'EUR',
   email_verified BOOLEAN NOT NULL DEFAULT FALSE,
   status VARCHAR(32) NOT NULL DEFAULT 'pending_verification', -- pending_verification | pending_approval | inactive | active | rejected | suspended | disabled
   failed_login_attempts INTEGER NOT NULL DEFAULT 0,
@@ -99,7 +99,7 @@ CREATE TABLE IF NOT EXISTS accounts (
   account_number VARCHAR(36) NOT NULL UNIQUE, -- Format fictif ADOC-XXXX
   iban_sim VARCHAR(44) NOT NULL UNIQUE,       -- Identifiant fictif personnalisé FR76 + 17 chiffres
   account_type VARCHAR(32) NOT NULL,          -- checking | savings | secondary | multicurrency
-  currency VARCHAR(8) NOT NULL DEFAULT 'MUR',
+  currency VARCHAR(8) NOT NULL DEFAULT 'EUR',
   label VARCHAR(120) NOT NULL,
   status VARCHAR(24) NOT NULL DEFAULT 'pending_approval', -- pending_approval | inactive | active | rejected | suspended | closed
   security_codes_json JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -147,7 +147,7 @@ CREATE TABLE IF NOT EXISTS beneficiaries (
   bank_name VARCHAR(140) NOT NULL,
   country VARCHAR(100) NOT NULL,
   account_ref_sim VARCHAR(64) NOT NULL,
-  currency VARCHAR(8) NOT NULL DEFAULT 'MUR',
+  currency VARCHAR(8) NOT NULL DEFAULT 'EUR',
   notes TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -217,7 +217,7 @@ CREATE TABLE IF NOT EXISTS financing_requests (
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   account_id UUID NULL REFERENCES accounts(id) ON DELETE SET NULL,
   amount_cents BIGINT NOT NULL CHECK (amount_cents > 0),
-  currency VARCHAR(8) NOT NULL DEFAULT 'MUR',
+  currency VARCHAR(8) NOT NULL DEFAULT 'EUR',
   duration_months INTEGER NOT NULL CHECK (duration_months > 0),
   purpose TEXT NOT NULL,
   employment_info TEXT NOT NULL,
@@ -230,6 +230,29 @@ CREATE TABLE IF NOT EXISTS financing_requests (
 );
 
 CREATE INDEX IF NOT EXISTS idx_financing_user ON financing_requests(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public_loan_requests (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  reference VARCHAR(48) NOT NULL UNIQUE,
+  full_name VARCHAR(160) NOT NULL,
+  email VARCHAR(255) NOT NULL,
+  phone VARCHAR(48) NOT NULL,
+  offer_id VARCHAR(40) NOT NULL,
+  offer_title VARCHAR(120) NOT NULL,
+  amount_cents BIGINT NOT NULL CHECK (amount_cents > 0),
+  currency VARCHAR(8) NOT NULL DEFAULT 'EUR',
+  duration_months INTEGER NOT NULL CHECK (duration_months > 0),
+  annual_rate_percent NUMERIC(6, 2) NOT NULL DEFAULT 3.90,
+  estimated_monthly_cents BIGINT NOT NULL DEFAULT 0,
+  message TEXT NOT NULL DEFAULT '',
+  status VARCHAR(24) NOT NULL DEFAULT 'new', -- new | contacted | approved | rejected
+  admin_comment TEXT NOT NULL DEFAULT '',
+  reviewed_by UUID NULL REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_public_loans_created ON public_loan_requests(created_at DESC);
 
 -- 8. NOTIFICATIONS, DOCUMENTS & ASSISTANCE ZOHO MAIL
 CREATE TABLE IF NOT EXISTS notifications (

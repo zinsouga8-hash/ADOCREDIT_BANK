@@ -16,11 +16,16 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../services/apiClient.ts';
 import {
+  CurrencyCode,
+  CURRENCY_LIST,
   FINANCING_OFFERS,
+  FINANCING_OFFER_RATES,
   FinancingOfferInfo,
   SUPPORT_EMAIL,
   SUPPORT_WHATSAPP_DISPLAY,
   SUPPORT_WHATSAPP_URL,
+  computeMonthlyLoanPaymentCents,
+  formatMoney,
 } from '../shared/banking.ts';
 import { PublicFooter, PublicRouteView, PublicTopBar } from '../components/PublicChrome.tsx';
 
@@ -34,6 +39,27 @@ export function LandingPage({
   const [supportEmail, setSupportEmail] = useState(SUPPORT_EMAIL);
   const [selectedOffer, setSelectedOffer] = useState<FinancingOfferInfo | null>(null);
 
+  // Simulateur de prêt public (accessible sans compte client)
+  const [simOfferId, setSimOfferId] = useState<string>('personal');
+  const [simCurrency, setSimCurrency] = useState<CurrencyCode>('EUR');
+  const [simAmount, setSimAmount] = useState<string>('15000');
+  const [simDuration, setSimDuration] = useState<string>('48');
+  const [loanFullName, setLoanFullName] = useState('');
+  const [loanEmail, setLoanEmail] = useState('');
+  const [loanPhone, setLoanPhone] = useState('');
+  const [loanMessage, setLoanMessage] = useState('');
+  const [loanSubmitting, setLoanSubmitting] = useState(false);
+  const [loanError, setLoanError] = useState('');
+  const [loanSubmittedRef, setLoanSubmittedRef] = useState<{
+    reference: string;
+    message: string;
+    offerTitle: string;
+    amountCents: number;
+    currency: CurrencyCode;
+    durationMonths: number;
+    estimatedMonthlyCents: number;
+  } | null>(null);
+
   useEffect(() => {
     apiRequest<{ supportEmail?: string }>('/api/public/config')
       .then((res) => {
@@ -41,6 +67,81 @@ export function LandingPage({
       })
       .catch(() => {});
   }, []);
+
+  const activeRateCfg = FINANCING_OFFER_RATES[simOfferId] || FINANCING_OFFER_RATES.personal;
+  const activeOffer = FINANCING_OFFERS.find((o) => o.id === simOfferId) || FINANCING_OFFERS[0];
+  const parsedAmount = Math.max(0, Number(simAmount) || 0);
+  const parsedDuration = Math.max(3, Math.min(360, Math.round(Number(simDuration) || activeRateCfg.defaultMonths)));
+  const simAmountCents = Math.round(parsedAmount * 100);
+  const simMonthlyCents = computeMonthlyLoanPaymentCents(
+    simAmountCents,
+    activeRateCfg.annualRatePercent,
+    parsedDuration
+  );
+  const simTotalRepaidCents = simMonthlyCents * parsedDuration;
+  const simTotalInterestCents = Math.max(0, simTotalRepaidCents - simAmountCents);
+
+  const selectOfferForSimulator = (offerId: string) => {
+    const cfg = FINANCING_OFFER_RATES[offerId] || FINANCING_OFFER_RATES.personal;
+    setSimOfferId(offerId);
+    setSimAmount(String(cfg.defaultAmountEur));
+    setSimDuration(String(cfg.defaultMonths));
+    setLoanSubmittedRef(null);
+    setLoanError('');
+    setTimeout(() => {
+      const el = document.getElementById('simulateur-pret');
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 40);
+  };
+
+  const handlePublicLoanSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoanError('');
+    if (parsedAmount <= 0) {
+      setLoanError('Veuillez saisir un montant valide pour votre simulation de prêt.');
+      return;
+    }
+    setLoanSubmitting(true);
+    try {
+      const res = await apiRequest<{
+        message: string;
+        loanRequest: {
+          reference: string;
+          offerTitle: string;
+          amountCents: number;
+          currency: CurrencyCode;
+          durationMonths: number;
+          estimatedMonthlyCents: number;
+        };
+      }>('/api/public/loan-requests', {
+        method: 'POST',
+        body: {
+          fullName: loanFullName.trim(),
+          email: loanEmail.trim(),
+          phone: loanPhone.trim(),
+          offerId: simOfferId,
+          amount: parsedAmount,
+          currency: simCurrency,
+          durationMonths: parsedDuration,
+          message: loanMessage.trim(),
+        },
+      });
+      setLoanSubmittedRef({
+        reference: res.loanRequest.reference,
+        message: res.message,
+        offerTitle: res.loanRequest.offerTitle,
+        amountCents: res.loanRequest.amountCents,
+        currency: res.loanRequest.currency,
+        durationMonths: res.loanRequest.durationMonths,
+        estimatedMonthlyCents: res.loanRequest.estimatedMonthlyCents,
+      });
+      setLoanMessage('');
+    } catch (err: any) {
+      setLoanError(err.message || 'Impossible d’envoyer votre demande de prêt pour le moment.');
+    } finally {
+      setLoanSubmitting(false);
+    }
+  };
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-white text-[#0B1F3A] dark:bg-[#060F1D] dark:text-slate-100">
@@ -60,10 +161,10 @@ export function LandingPage({
             </h1>
 
             <p className="max-w-xl text-sm leading-relaxed text-[#64748B] sm:text-base dark:text-slate-300">
-              ADOCREDIT BANK propose une expérience bancaire en ligne complète et rigoureuse :
-              comptes courants et d’épargne multidevises (MUR – Roupie mauricienne, EUR – Euro,
-              USD, GBP, CHF), cartes bancaires, virements, gestion des bénéficiaires et demandes de
-              financement dans une interface sécurisée.
+              ADOCREDIT BANK propose une expérience bancaire européenne en ligne complète et
+              rigoureuse : comptes courants et d’épargne multidevises (EUR – Euro, USD, GBP, CHF
+              et MUR – Roupie mauricienne), cartes bancaires, virements, gestion des bénéficiaires
+              et demandes de financement dans une interface sécurisée.
             </p>
 
             <div className="flex flex-col gap-3 pt-1 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3.5 sm:pt-2">
@@ -90,7 +191,7 @@ export function LandingPage({
                   5 Devises
                 </div>
                 <div className="mt-0.5 text-[#64748B] dark:text-slate-400">
-                  MUR – Roupie mauricienne, EUR, USD, GBP, CHF
+                  EUR – Euro, USD, GBP, CHF, MUR
                 </div>
               </div>
               <div>
@@ -170,7 +271,7 @@ export function LandingPage({
                 Comptes multidevises
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-[#64748B] dark:text-slate-300">
-                Ouverture de comptes courants, d’épargne ou secondaires en MUR, EUR, USD, GBP ou CHF
+                Ouverture de comptes courants, d’épargne ou secondaires en EUR, USD, GBP, CHF ou MUR
                 avec suivi des soldes disponibles et comptables.
               </p>
             </div>
@@ -282,7 +383,7 @@ export function LandingPage({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onNavigate('register')}
+                    onClick={() => selectOfferForSimulator(offer.id)}
                     className="flex-1 rounded-lg bg-emerald-600 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
                   >
                     Faire une demande
@@ -290,6 +391,258 @@ export function LandingPage({
                 </div>
               </div>
             ))}
+          </div>
+
+          {/* SIMULATEUR DE PRÊT & DEMANDE SANS COMPTE CLIENT */}
+          <div
+            id="simulateur-pret"
+            className="mt-14 rounded-xl border border-slate-200 bg-[#F4F6F9]/70 p-5 sm:p-8 dark:border-slate-800 dark:bg-[#0B1F3A]"
+          >
+            <div className="max-w-2xl">
+              <div className="text-xs font-bold tracking-wider text-[#142D4E] uppercase dark:text-slate-300">
+                Simulateur &amp; demande directe
+              </div>
+              <h3 className="mt-1.5 font-display text-xl font-bold text-[#0B1F3A] sm:text-2xl dark:text-white">
+                Simulez votre prêt et envoyez votre demande sans créer de compte
+              </h3>
+              <p className="mt-2 text-xs leading-relaxed text-[#64748B] sm:text-sm dark:text-slate-300">
+                Calculez vos mensualités indicatives puis transmettez directement vos coordonnées
+                (e-mail et téléphone) afin qu’un conseiller ADOCREDIT BANK étudie votre projet.
+              </p>
+            </div>
+
+            <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+              {/* Colonne gauche : paramètres de simulation et résultat */}
+              <div className="space-y-5 rounded-xl border border-slate-200 bg-white p-5 lg:col-span-6 dark:border-slate-700 dark:bg-[#060F1D]">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-[#0B1F3A] dark:text-slate-200">
+                      Type de financement
+                    </label>
+                    <select
+                      value={simOfferId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        const cfg = FINANCING_OFFER_RATES[nextId] || FINANCING_OFFER_RATES.personal;
+                        setSimOfferId(nextId);
+                        setSimAmount(String(cfg.defaultAmountEur));
+                        setSimDuration(String(cfg.defaultMonths));
+                      }}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-[#0B1F3A] focus:border-[#0B1F3A] focus:outline-none dark:border-slate-700 dark:bg-[#0B1F3A] dark:text-white"
+                    >
+                      {FINANCING_OFFERS.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-[#0B1F3A] dark:text-slate-200">
+                      Devise souhaitée
+                    </label>
+                    <select
+                      value={simCurrency}
+                      onChange={(e) => setSimCurrency(e.target.value as CurrencyCode)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-[#0B1F3A] focus:border-[#0B1F3A] focus:outline-none dark:border-slate-700 dark:bg-[#0B1F3A] dark:text-white"
+                    >
+                      {CURRENCY_LIST.map((cur) => (
+                        <option key={cur.code} value={cur.code}>
+                          {cur.code} – {cur.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-[#0B1F3A] dark:text-slate-200">
+                      Montant souhaité ({simCurrency})
+                    </label>
+                    <input
+                      type="number"
+                      min="500"
+                      step="100"
+                      value={simAmount}
+                      onChange={(e) => setSimAmount(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-mono-tabular text-sm font-semibold text-[#0B1F3A] focus:border-[#0B1F3A] focus:outline-none dark:border-slate-700 dark:bg-[#0B1F3A] dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-[#0B1F3A] dark:text-slate-200">
+                      Durée (en mois)
+                    </label>
+                    <input
+                      type="number"
+                      min="3"
+                      max="360"
+                      value={simDuration}
+                      onChange={(e) => setSimDuration(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-mono-tabular text-sm font-semibold text-[#0B1F3A] focus:border-[#0B1F3A] focus:outline-none dark:border-slate-700 dark:bg-[#0B1F3A] dark:text-white"
+                    />
+                    <input
+                      type="range"
+                      min={activeRateCfg.minMonths}
+                      max={activeRateCfg.maxMonths}
+                      value={Math.min(activeRateCfg.maxMonths, Math.max(activeRateCfg.minMonths, parsedDuration))}
+                      onChange={(e) => setSimDuration(e.target.value)}
+                      className="mt-2 w-full accent-[#0B1F3A]"
+                    />
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 bg-[#F4F6F9] p-4 dark:border-slate-700 dark:bg-[#0B1F3A]">
+                  <div className="flex items-center justify-between text-xs text-[#64748B] dark:text-slate-300">
+                    <span>{activeOffer.title}</span>
+                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                      {activeRateCfg.annualRatePercent.toFixed(2).replace('.', ',')} % TAEG indicatif
+                    </span>
+                  </div>
+                  <div className="mt-2 font-mono-tabular text-2xl font-bold text-[#0B1F3A] dark:text-white">
+                    {formatMoney(simMonthlyCents, simCurrency)}{' '}
+                    <span className="text-xs font-normal text-[#64748B] dark:text-slate-300">/ mois</span>
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-3 border-t border-slate-200 pt-3 text-xs dark:border-slate-700">
+                    <div>
+                      <div className="text-[#64748B] dark:text-slate-400">Intérêts indicatifs</div>
+                      <div className="mt-0.5 font-mono-tabular font-semibold text-[#0B1F3A] dark:text-white">
+                        {formatMoney(simTotalInterestCents, simCurrency)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[#64748B] dark:text-slate-400">Coût total estimé</div>
+                      <div className="mt-0.5 font-mono-tabular font-semibold text-[#0B1F3A] dark:text-white">
+                        {formatMoney(simTotalRepaidCents, simCurrency)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Colonne droite : formulaire de contact visiteur sans compte */}
+              <div className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-6 dark:border-slate-700 dark:bg-[#060F1D]">
+                {loanSubmittedRef ? (
+                  <div className="flex h-full flex-col justify-between space-y-4">
+                    <div className="space-y-3">
+                      <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
+                        <CheckCircle2 className="h-5 w-5 shrink-0" />
+                        <span className="font-display text-base font-bold">
+                          Demande envoyée avec succès
+                        </span>
+                      </div>
+                      <p className="text-xs leading-relaxed text-[#334155] dark:text-slate-200">
+                        {loanSubmittedRef.message}
+                      </p>
+                      <div className="space-y-1.5 rounded-lg border border-slate-200 bg-[#F4F6F9] p-3.5 text-xs dark:border-slate-700 dark:bg-[#0B1F3A]">
+                        <div className="flex justify-between">
+                          <span className="text-[#64748B] dark:text-slate-400">Référence</span>
+                          <span className="font-mono-tabular font-bold">{loanSubmittedRef.reference}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[#64748B] dark:text-slate-400">Offre</span>
+                          <span className="font-semibold">{loanSubmittedRef.offerTitle}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[#64748B] dark:text-slate-400">Montant &amp; durée</span>
+                          <span className="font-mono-tabular font-semibold">
+                            {formatMoney(loanSubmittedRef.amountCents, loanSubmittedRef.currency)} · {loanSubmittedRef.durationMonths} mois
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[#64748B] dark:text-slate-400">Mensualité indicative</span>
+                          <span className="font-mono-tabular font-bold text-emerald-700 dark:text-emerald-400">
+                            {formatMoney(loanSubmittedRef.estimatedMonthlyCents, loanSubmittedRef.currency)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setLoanSubmittedRef(null)}
+                      className="w-full rounded-lg border border-[#0B1F3A] px-4 py-2.5 text-xs font-semibold text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-500 dark:text-white dark:hover:bg-[#142D4E]"
+                    >
+                      Effectuer une autre simulation
+                    </button>
+                  </div>
+                ) : (
+                  <form onSubmit={handlePublicLoanSubmit} className="space-y-3.5">
+                    <div className="text-sm font-bold text-[#0B1F3A] dark:text-white">
+                      Transmettre ma demande de prêt (aucun compte requis)
+                    </div>
+                    {loanError && (
+                      <div className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200">
+                        {loanError}
+                      </div>
+                    )}
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-[#0B1F3A] dark:text-slate-200">
+                        Nom et prénom *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        minLength={2}
+                        value={loanFullName}
+                        onChange={(e) => setLoanFullName(e.target.value)}
+                        placeholder="Ex : Camille Laurent"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1F3A] focus:border-[#0B1F3A] focus:outline-none dark:border-slate-700 dark:bg-[#0B1F3A] dark:text-white"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-[#0B1F3A] dark:text-slate-200">
+                          Adresse e-mail *
+                        </label>
+                        <input
+                          type="email"
+                          required
+                          value={loanEmail}
+                          onChange={(e) => setLoanEmail(e.target.value)}
+                          placeholder="nom@exemple.com"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1F3A] focus:border-[#0B1F3A] focus:outline-none dark:border-slate-700 dark:bg-[#0B1F3A] dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-[#0B1F3A] dark:text-slate-200">
+                          Téléphone / WhatsApp *
+                        </label>
+                        <input
+                          type="tel"
+                          required
+                          minLength={6}
+                          value={loanPhone}
+                          onChange={(e) => setLoanPhone(e.target.value)}
+                          placeholder="+33 6 00 00 00 00"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1F3A] focus:border-[#0B1F3A] focus:outline-none dark:border-slate-700 dark:bg-[#0B1F3A] dark:text-white"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-[#0B1F3A] dark:text-slate-200">
+                        Précisions sur votre projet (optionnel)
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={loanMessage}
+                        onChange={(e) => setLoanMessage(e.target.value)}
+                        placeholder="Objet du prêt, situation professionnelle, disponibilités pour être rappelé..."
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0B1F3A] focus:border-[#0B1F3A] focus:outline-none dark:border-slate-700 dark:bg-[#0B1F3A] dark:text-white"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={loanSubmitting}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
+                    >
+                      <span>{loanSubmitting ? 'Envoi en cours...' : 'Envoyer ma demande de prêt'}</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+                  </form>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -324,8 +677,8 @@ export function LandingPage({
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:col-span-7">
               {[
                 {
-                  title: 'Île Maurice & International',
-                  desc: 'La roupie mauricienne (MUR – Roupie mauricienne) est proposée en tête de liste avec prise en charge native de l’euro (EUR), du dollar américain (USD), de la livre sterling (GBP) et du franc suisse (CHF).',
+                  title: 'Banque Européenne & Internationale',
+                  desc: 'L’euro (EUR) ainsi que le dollar américain (USD), la livre sterling (GBP) et le franc suisse (CHF) sont proposés en tête de liste, avec prise en charge complète de la roupie mauricienne (MUR).',
                 },
                 {
                   title: 'Écritures comptables atomiques',
@@ -577,12 +930,13 @@ export function LandingPage({
               <button
                 type="button"
                 onClick={() => {
+                  const targetId = selectedOffer.id;
                   setSelectedOffer(null);
-                  onNavigate('register');
+                  selectOfferForSimulator(targetId);
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
               >
-                <span>Faire une demande</span>
+                <span>Simuler et faire une demande</span>
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>

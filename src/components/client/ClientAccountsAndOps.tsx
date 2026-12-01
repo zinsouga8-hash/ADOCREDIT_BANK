@@ -25,6 +25,7 @@ import {
   TRANSFER_VERIFICATION_STEP_CONFIG,
   TX_TYPE_LABELS,
   convertCents,
+  formatCustomAccountIdentifier,
   formatMoney,
   normalizeBicSwift,
   normalizeIban,
@@ -53,7 +54,7 @@ export function AccountsView({
   const [selectedAccountId, setSelectedAccountId] = useState<string>(accounts[0]?.id || '');
   const [showCreate, setShowCreate] = useState(false);
   const [accountType, setAccountType] = useState<AccountType>('savings');
-  const [currency, setCurrency] = useState<CurrencyCode>(defaultCurrency || 'MUR');
+  const [currency, setCurrency] = useState<CurrencyCode>(defaultCurrency || 'EUR');
   const [label, setLabel] = useState('Compte Épargne');
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState('');
@@ -212,7 +213,7 @@ export function AccountsView({
               </div>
               <div className="mt-3 border-t border-slate-200 pt-2.5 font-mono-tabular text-[11px] text-[#64748B] dark:border-slate-700 dark:text-slate-400">
                 <div className="truncate">{acc.accountNumber}</div>
-                <div className="mt-0.5 truncate text-[#0B1F3A] dark:text-slate-200">{acc.ibanSim}</div>
+                <div className="mt-0.5 truncate text-[#0B1F3A] dark:text-slate-200">{formatCustomAccountIdentifier(acc.ibanSim)}</div>
               </div>
             </button>
           );
@@ -242,7 +243,7 @@ export function AccountsView({
                       data-no-translate="true"
                       className="mt-0.5 break-all font-mono-tabular text-xs font-bold text-[#0B1F3A] sm:text-sm dark:text-white"
                     >
-                      {selectedAccount.ibanSim}
+                      {formatCustomAccountIdentifier(selectedAccount.ibanSim)}
                     </div>
                   </div>
                   <button
@@ -430,7 +431,7 @@ export function TransfersView({
   const [bicSwift, setBicSwift] = useState('');
   const [bankAddress, setBankAddress] = useState('');
   const [amount, setAmount] = useState('1500');
-  const [currency, setCurrency] = useState<CurrencyCode>(usableAccounts[0]?.currency || 'MUR');
+  const [currency, setCurrency] = useState<CurrencyCode>(usableAccounts[0]?.currency || 'EUR');
   const [description, setDescription] = useState('Virement bancaire');
   const [optionalReference, setOptionalReference] = useState('');
 
@@ -465,7 +466,7 @@ export function TransfersView({
     setBankName(found.bankName);
     setBankCountry(found.country || COUNTRIES[0]);
     setIban(found.accountRefSim);
-    setCurrency(found.currency || fromAcc?.currency || 'MUR');
+    setCurrency(found.currency || fromAcc?.currency || 'EUR');
   };
 
   useEffect(() => {
@@ -570,7 +571,7 @@ export function TransfersView({
         return;
       }
       if (!validateIban(iban)) {
-        setError('Le format de l’IBAN est invalide (ex. MU00ADOC... ou FR76...).');
+        setError('Le format de l’IBAN est invalide (ex. FR76...).');
         return;
       }
       if (!validateBicSwift(bicSwift)) {
@@ -640,7 +641,7 @@ export function TransfersView({
                 ? `${user?.firstName || ''} ${user?.lastName || ''}`.trim()
                 : beneficiaryFullName.trim(),
             bankName: mode === 'internal' ? 'ADOCREDIT BANK' : bankName.trim(),
-            bankCountry: mode === 'internal' ? user?.country || 'Île Maurice' : bankCountry.trim(),
+            bankCountry: mode === 'internal' ? user?.country || 'France' : bankCountry.trim(),
             iban: cleanIban,
             accountNumber: mode === 'internal' ? toAcc?.accountNumber || '' : accountNumber.trim(),
             bicSwift: cleanBic,
@@ -673,7 +674,7 @@ export function TransfersView({
     }
   };
 
-  // Smooth progress animation toward backend verificationState.progressPercent
+  // Constant-speed progress animation: 180ms per +1% (~12.42s from 1% to 70%, same speed afterward)
   useEffect(() => {
     if (step !== 'tracking' || !completedTx) return;
     const target =
@@ -686,22 +687,19 @@ export function TransfersView({
       return;
     }
 
-    const start = Math.max(1, animatedPercentRef.current);
-    const distance = target - start;
-    const stepSize = Math.max(1, Math.ceil(distance / 22));
     const timer = window.setInterval(() => {
       setAnimatedPercent((prev) => {
         if (prev >= target) {
           window.clearInterval(timer);
           return target;
         }
-        const next = Math.min(target, prev + stepSize);
+        const next = Math.min(target, prev + 1);
         if (next >= target) {
           window.clearInterval(timer);
         }
         return next;
       });
-    }, 45);
+    }, 180);
 
     return () => window.clearInterval(timer);
   }, [step, completedTx?.id, completedTx?.status, completedTx?.verificationState?.progressPercent]);
@@ -712,7 +710,7 @@ export function TransfersView({
     setVerificationCodeInput('');
     setResendMessage('');
     const currentTarget = tx.verificationState?.progressPercent ?? 70;
-    setAnimatedPercent(Math.max(1, currentTarget - 10));
+    setAnimatedPercent(Math.max(1, currentTarget - 4));
     setCompletedTx(tx);
     setStep('tracking');
   };
@@ -791,7 +789,7 @@ export function TransfersView({
       ? `${user?.firstName || ''} ${user?.lastName || ''}`.trim() || toAcc?.label || 'Compte interne'
       : beneficiaryFullName;
   const summaryBankName = mode === 'internal' ? 'ADOCREDIT BANK' : bankName;
-  const summaryBankCountry = mode === 'internal' ? user?.country || 'Île Maurice' : bankCountry;
+  const summaryBankCountry = mode === 'internal' ? user?.country || 'France' : bankCountry;
   const summaryIban = mode === 'internal' ? toAcc?.ibanSim || '' : normalizeIban(iban);
   const summaryBic = mode === 'internal' ? 'ADCRFRPPXXX' : normalizeBicSwift(bicSwift);
 
@@ -1045,7 +1043,7 @@ export function TransfersView({
                       required
                       value={bankName}
                       onChange={(e) => setBankName(e.target.value)}
-                      placeholder="Ex : MCB / BNP Paribas"
+                      placeholder="Ex : BNP Paribas / Société Générale"
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
                     />
                   </div>
@@ -1075,7 +1073,7 @@ export function TransfersView({
                       required
                       value={bicSwift}
                       onChange={(e) => setBicSwift(e.target.value.toUpperCase())}
-                      placeholder="Ex : MCBLMUMUXXX ou BNPAFRPP"
+                      placeholder="Ex : BNPAFRPPXXX"
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-tabular text-sm uppercase dark:border-slate-700 dark:bg-[#0B1F3A]"
                     />
                   </div>
@@ -1089,7 +1087,7 @@ export function TransfersView({
                       required
                       value={iban}
                       onChange={(e) => setIban(e.target.value.toUpperCase())}
-                      placeholder="Ex : MU17BOMM0101101030300200000MUR"
+                      placeholder="Ex : FR76 3000 6000 0112 3456 7890 189"
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-tabular text-sm uppercase dark:border-slate-700 dark:bg-[#0B1F3A]"
                     />
                   </div>
@@ -1442,8 +1440,6 @@ export function TransfersView({
                 ? TRANSFER_VERIFICATION_STEP_CONFIG[currentVerificationStep]
                 : null;
             const isCompleted = completedTx.status === 'completed' && animatedPercent >= 100;
-            const reachedPct = stepConfig?.percent ?? targetPercent;
-            const remainingPct = Math.max(0, 100 - reachedPct);
 
             return (
               <div className="space-y-5">
@@ -1471,7 +1467,7 @@ export function TransfersView({
                   </div>
                 </div>
 
-                {/* Encadré ROUGE de vérification de sécurité requise */}
+                {/* Encadré ROUGE de vérification de code requis (sigle 3 lettres sans explication) */}
                 {isAwaitingVerificationCode && stepConfig && (
                   <form
                     onSubmit={handleVerifyTransferCode}
@@ -1481,15 +1477,15 @@ export function TransfersView({
                       <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-700 dark:text-red-400" />
                       <div className="space-y-1.5">
                         <div className="font-display text-base font-bold text-red-800 dark:text-red-300">
-                          Vérification de sécurité requise
+                          Code <span data-no-translate="true">{stepConfig.shortName}</span> requis
                         </div>
                         <p className="text-xs leading-relaxed text-red-900 dark:text-red-100">
-                          {stepConfig.promptMessage}
+                          Veuillez saisir le code{' '}
+                          <span data-no-translate="true" className="font-bold">
+                            {stepConfig.shortName}
+                          </span>
+                          . Si vous ne l’avez pas encore, veuillez vous rapprocher du service client pour l’obtenir.
                         </p>
-                        <div className="flex flex-wrap gap-4 pt-1 font-mono-tabular text-xs font-semibold text-red-800 dark:text-red-200">
-                          <span>Progression atteinte : {reachedPct} %</span>
-                          <span>Pourcentage restant : {remainingPct} %</span>
-                        </div>
                       </div>
                     </div>
 
@@ -1501,7 +1497,7 @@ export function TransfersView({
 
                     <div>
                       <label className="mb-1.5 block text-xs font-semibold text-red-900 dark:text-red-100">
-                        Code de vérification de sécurité *
+                        Code <span data-no-translate="true">{stepConfig.shortName}</span> *
                       </label>
                       <div className="flex flex-col gap-2.5 sm:flex-row">
                         <input
@@ -1510,7 +1506,7 @@ export function TransfersView({
                           data-no-translate="true"
                           value={verificationCodeInput}
                           onChange={(e) => setVerificationCodeInput(e.target.value.toUpperCase())}
-                          placeholder="Saisissez votre code de sécurité..."
+                          placeholder={`Saisissez votre code ${stepConfig.shortName}...`}
                           className="flex-1 rounded-lg border border-red-300 bg-white px-3.5 py-2.5 font-mono-tabular text-sm font-bold tracking-wider text-[#0B1F3A] uppercase focus:border-emerald-600 focus:outline-none dark:border-red-700 dark:bg-[#060F1D] dark:text-white"
                         />
                         <button
@@ -1759,7 +1755,7 @@ export function DepositView({
 
         <div>
           <label className="mb-1.5 block text-xs font-semibold">
-            Montant ({selected?.currency || 'MUR'})
+            Montant ({selected?.currency || 'EUR'})
           </label>
           <input
             type="number"

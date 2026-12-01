@@ -63,14 +63,14 @@ export function AuthPortal({
   const [verificationToken, setVerificationToken] = useState('');
   const [resendCooldown, setResendCooldown] = useState(0);
 
-  // Registration Step 3 details (Île Maurice first, MUR default)
+  // Registration Step 3 details (France first, EUR default)
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [phone, setPhone] = useState('');
   const [birthDate, setBirthDate] = useState('1995-05-15');
-  const [country, setCountry] = useState(COUNTRIES[0]); // Île Maurice
+  const [country, setCountry] = useState(COUNTRIES[0]); // France
   const [address, setAddress] = useState('');
-  const [preferredCurrency, setPreferredCurrency] = useState<CurrencyCode>('MUR');
+  const [preferredCurrency, setPreferredCurrency] = useState<CurrencyCode>('EUR');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
   const [regPin, setRegPin] = useState('');
@@ -402,8 +402,7 @@ export function AuthPortal({
 
             <p className="text-sm leading-relaxed text-[#64748B] dark:text-slate-300">
               Ouvrez un compte client en quelques instants après confirmation de votre adresse e-mail
-              par code OTP, avec la roupie mauricienne (MUR – Roupie mauricienne) ou l’euro (EUR)
-              comme devise principale.
+              par code OTP, en choisissant votre devise (euro EUR, dollar USD, livre GBP, franc suisse CHF ou MUR).
             </p>
 
             {!hqImgError && (
@@ -798,7 +797,7 @@ export function AuthPortal({
                           required
                           value={phone}
                           onChange={(e) => setPhone(e.target.value)}
-                          placeholder="+230 5000 0000"
+                          placeholder="+33 6 00 00 00 00"
                           className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#0B1F3A] focus:outline-none dark:border-slate-700 dark:bg-[#0B1F3A]"
                         />
                       </div>
@@ -852,7 +851,7 @@ export function AuthPortal({
                         required
                         value={address}
                         onChange={(e) => setAddress(e.target.value)}
-                        placeholder="Rue de l’Intendance, Port-Louis / Paris"
+                        placeholder="24 Avenue de l’Opéra, 75001 Paris"
                         className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#0B1F3A] focus:outline-none dark:border-slate-700 dark:bg-[#0B1F3A]"
                       />
                     </div>

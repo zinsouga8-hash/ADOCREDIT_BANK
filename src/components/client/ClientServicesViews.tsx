@@ -326,7 +326,7 @@ export function FinancingView({
 }) {
   const [accountId, setAccountId] = useState(accounts[0]?.id || '');
   const [amount, setAmount] = useState('250000');
-  const [currency, setCurrency] = useState<CurrencyCode>(defaultCurrency || 'MUR');
+  const [currency, setCurrency] = useState<CurrencyCode>(defaultCurrency || 'EUR');
   const [durationMonths, setDurationMonths] = useState('24');
   const [purpose, setPurpose] = useState('Financement équipement professionnel');
   const [employmentInfo, setEmploymentInfo] = useState('Cadre / Entrepreneur');
@@ -819,7 +819,7 @@ export function ProfileSettingsView() {
   const [phone, setPhone] = useState(user?.phone || '');
   const [address, setAddress] = useState(user?.address || '');
   const [preferredCurrency, setPreferredCurrency] = useState<CurrencyCode>(
-    user?.preferredCurrency || 'MUR'
+    user?.preferredCurrency || 'EUR'
   );
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');

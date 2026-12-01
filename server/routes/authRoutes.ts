@@ -337,7 +337,7 @@ const completeRegistrationSchema = z.object({
     .min(8, 'Le mot de passe doit contenir au moins 8 caractères')
     .max(128),
   pin: z.string().trim().regex(/^\d{6}$/, 'Le code PIN doit contenir exactement 6 chiffres'),
-  preferredCurrency: z.enum(['MUR', 'EUR', 'USD', 'GBP', 'CHF']).default('MUR'),
+  preferredCurrency: z.enum(['EUR', 'USD', 'GBP', 'CHF', 'MUR']).default('EUR'),
   idDocumentType: z.enum(['national_id', 'passport', 'driver_license'], {
     error:
       "Veuillez sélectionner le type de pièce d'identité (carte nationale, passeport ou permis de conduire).",
@@ -411,7 +411,7 @@ router.post('/register/complete', verifyCsrfHeader, authLimiter, async (req, res
       roles: ['client'],
     });
 
-    const currency = user.preferredCurrency || 'MUR';
+    const currency = user.preferredCurrency || 'EUR';
     const account = await bankStore.createAccount({
       userId: user.id,
       accountNumber: generateSimAccountNumber(),

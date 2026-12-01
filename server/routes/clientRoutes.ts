@@ -979,7 +979,7 @@ const beneficiarySchema = z.object({
   bankName: z.string().trim().min(2).max(120),
   country: z.string().trim().min(2).max(80),
   accountRefSim: z.string().trim().min(6).max(64),
-  currency: z.enum(['MUR', 'EUR', 'USD', 'GBP', 'CHF']).default('MUR'),
+  currency: z.enum(['EUR', 'USD', 'GBP', 'CHF', 'MUR']).default('EUR'),
   notes: z.string().trim().max(240).default(''),
 });
 
@@ -1022,7 +1022,7 @@ router.get('/financing', async (req: AuthRequest, res) => {
 const financingSchema = z.object({
   accountId: z.string().uuid().optional().nullable(),
   amount: z.number().positive().max(50_000_000),
-  currency: z.enum(['MUR', 'EUR', 'USD', 'GBP', 'CHF']).default('MUR'),
+  currency: z.enum(['EUR', 'USD', 'GBP', 'CHF', 'MUR']).default('EUR'),
   durationMonths: z.number().int().min(3).max(120),
   purpose: z.string().trim().min(4).max(300),
   employmentInfo: z.string().trim().min(3).max(240),

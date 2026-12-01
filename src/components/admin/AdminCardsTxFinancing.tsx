@@ -2,12 +2,18 @@ import React, { useMemo, useState } from 'react';
 import { RotateCcw, Search, X } from 'lucide-react';
 import {
   FINANCING_STATUS_LABELS,
+  PUBLIC_LOAN_STATUS_LABELS,
   TX_STATUS_LABELS,
   TX_TYPE_LABELS,
   formatMoney,
 } from '../../shared/banking.ts';
 import { apiRequest } from '../../services/apiClient.ts';
-import type { BankCard, BankTransaction, FinancingRequest } from '../../types/api.ts';
+import type {
+  BankCard,
+  BankTransaction,
+  FinancingRequest,
+  PublicLoanRequest,
+} from '../../types/api.ts';
 import { StatusText } from '../StatusText.tsx';
 
 export function AdminCardsView({
@@ -805,14 +811,17 @@ export function AdminTransactionsView({
 
 export function AdminFinancingView({
   financing,
+  publicLoans,
   canWrite,
   onRefresh,
 }: {
   financing: FinancingRequest[];
+  publicLoans: PublicLoanRequest[];
   canWrite: boolean;
   onRefresh: () => Promise<void>;
 }) {
   const [comments, setComments] = useState<Record<string, string>>({});
+  const [publicComments, setPublicComments] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState('');
   const [loadingId, setLoadingId] = useState<string | null>(null);
 
@@ -853,14 +862,39 @@ export function AdminFinancingView({
     }
   };
 
+  const handlePublicLoanDecision = async (
+    id: string,
+    status: 'contacted' | 'approved' | 'rejected'
+  ) => {
+    setFeedback('');
+    setLoadingId(`pub:${id}`);
+    try {
+      const res = await apiRequest<{ message?: string }>(`/api/admin/public-loans/${id}/decision`, {
+        method: 'POST',
+        body: {
+          status,
+          adminComment:
+            publicComments[id]?.trim() ||
+            `Statut visiteur mis à jour : ${PUBLIC_LOAN_STATUS_LABELS[status]}`,
+        },
+      });
+      await onRefresh();
+      setFeedback(res.message || 'Demande visiteur mise à jour.');
+    } catch (err: any) {
+      setFeedback(err.message || 'Impossible de mettre à jour la demande visiteur.');
+    } finally {
+      setLoadingId(null);
+    }
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       <div>
         <h2 className="font-display text-2xl font-bold text-[#0B1F3A] dark:text-white">
-          Gestion des demandes de financement ({financing.length})
+          Gestion des demandes de financement ({financing.length + publicLoans.length})
         </h2>
         <p className="text-sm text-[#64748B]">
-          Examinez les dossiers de financement, commentez et validez ou refusez les demandes.
+          Examinez les demandes publiques des visiteurs sans compte ainsi que les dossiers de financement des clients.
         </p>
       </div>
 
@@ -878,13 +912,140 @@ export function AdminFinancingView({
         </div>
       )}
 
-      <div className="space-y-4">
-        {financing.length === 0 ? (
-          <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-[#64748B] dark:border-slate-800 dark:bg-[#0B1F3A]/40">
-            Aucune demande de financement soumise.
+      {/* Demandes publiques visiteurs (sans compte client) */}
+      <section className="space-y-4">
+        <div>
+          <h3 className="font-display text-lg font-bold text-[#0B1F3A] dark:text-white">
+            Demandes de prêt visiteurs — sans compte client ({publicLoans.length})
+          </h3>
+          <p className="text-xs text-[#64748B]">
+            Demandes transmises directement depuis le simulateur de la page d’accueil avec e-mail et téléphone de rappel.
+          </p>
+        </div>
+
+        {publicLoans.length === 0 ? (
+          <div className="rounded-lg border border-slate-200 bg-white p-6 text-center text-sm text-[#64748B] dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+            Aucune demande visiteur enregistrée pour le moment.
           </div>
         ) : (
-          financing.map((f) => {
+          <div className="space-y-4">
+            {publicLoans.map((p) => {
+              const isBusy = loadingId === `pub:${p.id}`;
+              const whatsappDigits = p.phone.replace(/\D/g, '');
+              return (
+                <div
+                  key={p.id}
+                  className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-mono-tabular text-xs text-[#64748B]">
+                        {p.reference} · {p.offerTitle} · {new Date(p.createdAt).toLocaleString('fr-FR')}
+                      </div>
+                      <div className="mt-0.5 font-display text-lg font-bold text-[#0B1F3A] dark:text-white">
+                        {p.fullName} — {formatMoney(p.amountCents, p.currency)} sur {p.durationMonths} mois
+                      </div>
+                      <div className="mt-1 font-mono-tabular text-xs text-[#64748B]">
+                        Mensualité estimée : {formatMoney(p.estimatedMonthlyCents, p.currency)} / mois (taux indicatif {p.annualRatePercent.toFixed(2)} %)
+                      </div>
+                    </div>
+                    <StatusText status={p.status} customLabel={PUBLIC_LOAN_STATUS_LABELS[p.status]} />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-[#F4F6F9]/80 px-3 py-2.5 text-xs dark:border-slate-800 dark:bg-[#060F1D]/60">
+                    <span className="font-semibold text-[#0B1F3A] dark:text-white">Coordonnées :</span>
+                    <a
+                      href={`mailto:${p.email}`}
+                      className="break-all font-mono-tabular font-medium text-[#0B1F3A] underline hover:opacity-80 dark:text-slate-200"
+                    >
+                      {p.email}
+                    </a>
+                    <span aria-hidden="true">·</span>
+                    <a
+                      href={`tel:${p.phone}`}
+                      className="font-mono-tabular font-medium text-[#0B1F3A] underline hover:opacity-80 dark:text-slate-200"
+                    >
+                      {p.phone}
+                    </a>
+                    {whatsappDigits.length >= 8 && (
+                      <a
+                        href={`https://wa.me/${whatsappDigits}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-700 dark:bg-[#0B1F3A] dark:text-white"
+                      >
+                        Contacter WhatsApp
+                      </a>
+                    )}
+                  </div>
+
+                  {p.message && (
+                    <div className="text-xs text-[#0B1F3A] dark:text-slate-200">
+                      <span className="font-semibold">Précisions du visiteur :</span> {p.message}
+                    </div>
+                  )}
+
+                  {canWrite && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        placeholder="Note de suivi administratif..."
+                        value={publicComments[p.id] ?? p.adminComment}
+                        onChange={(e) =>
+                          setPublicComments((prev) => ({ ...prev, [p.id]: e.target.value }))
+                        }
+                        className="w-full min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs sm:min-w-[200px] dark:border-slate-700 dark:bg-[#0B1F3A]"
+                      />
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handlePublicLoanDecision(p.id, 'contacted')}
+                        className="rounded border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-[#F4F6F9] disabled:opacity-60 dark:border-slate-700"
+                      >
+                        Client contacté
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handlePublicLoanDecision(p.id, 'approved')}
+                        className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                      >
+                        Pré-valider
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handlePublicLoanDecision(p.id, 'rejected')}
+                        className="rounded bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                      >
+                        Refuser
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <section className="space-y-4">
+        <div>
+          <h3 className="font-display text-lg font-bold text-[#0B1F3A] dark:text-white">
+            Dossiers de financement clients ({financing.length})
+          </h3>
+          <p className="text-xs text-[#64748B]">
+            Examinez les dossiers déposés depuis les espaces clients et décaissez vers le compte associé.
+          </p>
+        </div>
+
+        <div className="space-y-4">
+          {financing.length === 0 ? (
+            <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-[#64748B] dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+              Aucune demande de financement client soumise.
+            </div>
+          ) : (
+            financing.map((f) => {
             const isBusy = loadingId === f.id;
             return (
               <div
@@ -957,7 +1118,8 @@ export function AdminFinancingView({
             );
           })
         )}
-      </div>
+        </div>
+      </section>
     </div>
   );
 }

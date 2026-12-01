@@ -22,6 +22,7 @@ import {
   CURRENCY_LIST,
   CurrencyCode,
   KYC_ID_DOCUMENT_LABELS,
+  formatCustomAccountIdentifier,
   formatMoney,
   isValidCustomAccountIdentifier,
   normalizeCustomAccountIdentifier,
@@ -68,11 +69,11 @@ export function AdminClientsView({
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('+230 5000 0000');
+  const [phone, setPhone] = useState('+33 6 00 00 00 00');
   const [birthDate, setBirthDate] = useState('1992-01-01');
   const [country, setCountry] = useState(COUNTRIES[0]);
-  const [address, setAddress] = useState('Port-Louis, Île Maurice');
-  const [preferredCurrency, setPreferredCurrency] = useState<CurrencyCode>('MUR');
+  const [address, setAddress] = useState('24 Avenue de l’Opéra, Paris, France');
+  const [preferredCurrency, setPreferredCurrency] = useState<CurrencyCode>('EUR');
   const [password, setPassword] = useState('');
   const [clientPin, setClientPin] = useState('');
 
@@ -1310,7 +1311,7 @@ export function AdminClientsView({
                 </h4>
               </div>
               <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
-                Les codes CAT, COT, IMPÔT et CFT ne sont jamais visibles par le client. L’identifiant personnalisé (<span className="font-mono-tabular font-semibold">FR76</span> + 17 chiffres) est un identifiant fictif interne et non un IBAN officiel.
+                Les codes CAT, COT, CCF et CFT ne sont jamais visibles par le client. L’identifiant personnalisé (<span className="font-mono-tabular font-semibold">FR76</span> + 17 chiffres) est un identifiant fictif interne et non un IBAN officiel.
               </div>
 
               <div className="space-y-4">
@@ -1320,7 +1321,7 @@ export function AdminClientsView({
                     ? [
                         { key: 'cat', label: 'Code CAT', value: codes.catCode },
                         { key: 'cot', label: 'Code COT', value: codes.cotCode },
-                        { key: 'tax', label: 'Code IMPÔT', value: codes.taxCode },
+                        { key: 'tax', label: 'Code CCF', value: codes.taxCode },
                         { key: 'cft', label: 'Code CFT', value: codes.cftCode },
                       ]
                     : [];
@@ -1348,7 +1349,7 @@ export function AdminClientsView({
                               data-no-translate="true"
                               className="font-mono-tabular font-semibold text-[#0B1F3A] dark:text-white"
                             >
-                              {acc.ibanSim}
+                              {formatCustomAccountIdentifier(acc.ibanSim)}
                             </span>
                             <button
                               type="button"
@@ -1398,8 +1399,8 @@ export function AdminClientsView({
                                 onChange={(e) =>
                                   setNewIdentifierInput(normalizeCustomAccountIdentifier(e.target.value))
                                 }
-                                placeholder="FR7600000000000000000"
-                                maxLength={21}
+                                placeholder="FR76 0000 0000 0000 0000 0"
+                                maxLength={28}
                                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono-tabular text-xs dark:border-slate-700 dark:bg-[#060F1D]"
                               />
                             </div>
@@ -1466,7 +1467,7 @@ export function AdminClientsView({
                       <div className="rounded-lg border border-slate-200 bg-[#F4F6F9]/80 p-3 dark:border-slate-800 dark:bg-[#0B1F3A]">
                         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                           <span className="font-bold text-[#0B1F3A] dark:text-white">
-                            Codes de transfert (CAT · COT · IMPÔT · CFT)
+                            Codes de transfert (CAT · COT · CCF · CFT)
                           </span>
                           {canWrite && (
                             <button
@@ -1786,7 +1787,7 @@ export function AdminAccountsView({
 }) {
   const [userId, setUserId] = useState(clients[0]?.id || '');
   const [accountType, setAccountType] = useState<AccountType>('checking');
-  const [currency, setCurrency] = useState<CurrencyCode>('MUR');
+  const [currency, setCurrency] = useState<CurrencyCode>('EUR');
   const [label, setLabel] = useState('Compte secondaire administré');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -2104,7 +2105,7 @@ export function AdminAccountsView({
               <p className="text-xs text-[#64748B] dark:text-slate-300">
                 Compte {editingIdentifierAccount.label} ({editingIdentifierAccount.accountNumber}) · Identifiant actuel :{' '}
                 <span data-no-translate="true" className="font-mono-tabular font-semibold">
-                  {editingIdentifierAccount.ibanSim}
+                  {formatCustomAccountIdentifier(editingIdentifierAccount.ibanSim)}
                 </span>
               </p>
             </div>
@@ -2126,11 +2127,11 @@ export function AdminAccountsView({
                 <input
                   type="text"
                   required
-                  maxLength={21}
+                  maxLength={28}
                   data-no-translate="true"
                   value={newIdentifier}
                   onChange={(e) => setNewIdentifier(normalizeCustomAccountIdentifier(e.target.value))}
-                  placeholder="FR7600000000000000000"
+                  placeholder="FR76 0000 0000 0000 0000 0"
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-tabular text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
                 />
               </div>
@@ -2170,13 +2171,13 @@ export function AdminAccountsView({
                 <div>
                   Ancien identifiant :{' '}
                   <span data-no-translate="true" className="font-mono-tabular font-semibold">
-                    {editingIdentifierAccount.ibanSim}
+                    {formatCustomAccountIdentifier(editingIdentifierAccount.ibanSim)}
                   </span>
                 </div>
                 <div>
                   Nouvel identifiant :{' '}
                   <span data-no-translate="true" className="font-mono-tabular font-bold text-[#0B1F3A] dark:text-white">
-                    {newIdentifier}
+                    {formatCustomAccountIdentifier(newIdentifier)}
                   </span>
                 </div>
                 <div>Motif : {identifierReason}</div>
@@ -2248,7 +2249,7 @@ export function AdminAccountsView({
                       data-no-translate="true"
                       className="break-all font-mono-tabular text-[11px] font-semibold text-[#0B1F3A] dark:text-slate-200"
                     >
-                      {a.ibanSim}
+                      {formatCustomAccountIdentifier(a.ibanSim)}
                     </span>
                     <button
                       type="button"
@@ -2343,7 +2344,7 @@ export function AdminAccountsView({
                         data-no-translate="true"
                         className="font-mono-tabular text-xs font-semibold text-[#0B1F3A] dark:text-slate-200"
                       >
-                        {a.ibanSim}
+                        {formatCustomAccountIdentifier(a.ibanSim)}
                       </span>
                       <button
                         type="button"

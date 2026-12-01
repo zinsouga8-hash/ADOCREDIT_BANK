@@ -15,6 +15,7 @@ import type {
   DbFinancingRequest,
   DbNotification,
   DbOtpCode,
+  DbPublicLoanRequest,
   DbSession,
   DbSupportTicket,
   DbTransaction,
@@ -27,6 +28,7 @@ import type {
 import {
   CURRENCIES,
   CurrencyCode,
+  PublicLoanRequestStatus,
   RoleCode,
   TRANSFER_VERIFICATION_STEP_CONFIG,
   TransferStage,
@@ -48,6 +50,7 @@ interface LocalDbState {
   beneficiaries: DbBeneficiary[];
   transactions: DbTransaction[];
   financingRequests: DbFinancingRequest[];
+  publicLoanRequests: DbPublicLoanRequest[];
   notifications: DbNotification[];
   documents: DbDocument[];
   supportTickets: DbSupportTicket[];
@@ -124,6 +127,7 @@ class BankStore {
           beneficiaries: parsed.beneficiaries || [],
           transactions: parsed.transactions || [],
           financingRequests: parsed.financingRequests || [],
+          publicLoanRequests: parsed.publicLoanRequests || [],
           notifications: parsed.notifications || [],
           documents: parsed.documents || [],
           supportTickets: parsed.supportTickets || [],
@@ -145,6 +149,7 @@ class BankStore {
       beneficiaries: [],
       transactions: [],
       financingRequests: [],
+      publicLoanRequests: [],
       notifications: [],
       documents: [],
       supportTickets: [],
@@ -2485,6 +2490,138 @@ class BankStore {
   }
 
   // ---------------------------------------------------------------------------
+  // PUBLIC LOAN REQUESTS (VISITEURS SANS COMPTE CLIENT)
+  // ---------------------------------------------------------------------------
+  private mapPgPublicLoan(r: any): DbPublicLoanRequest {
+    return {
+      id: r.id,
+      reference: r.reference,
+      fullName: r.full_name,
+      email: r.email,
+      phone: r.phone,
+      offerId: r.offer_id,
+      offerTitle: r.offer_title,
+      amountCents: Number(r.amount_cents),
+      currency: r.currency as CurrencyCode,
+      durationMonths: Number(r.duration_months),
+      annualRatePercent: Number(r.annual_rate_percent),
+      estimatedMonthlyCents: Number(r.estimated_monthly_cents),
+      message: r.message || '',
+      status: r.status as PublicLoanRequestStatus,
+      adminComment: r.admin_comment || '',
+      reviewedBy: r.reviewed_by || null,
+      createdAt: new Date(r.created_at).toISOString(),
+      updatedAt: new Date(r.updated_at).toISOString(),
+    };
+  }
+
+  async createPublicLoanRequest(
+    input: Omit<DbPublicLoanRequest, 'id' | 'adminComment' | 'reviewedBy' | 'createdAt' | 'updatedAt'>
+  ): Promise<DbPublicLoanRequest> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const rec: DbPublicLoanRequest = {
+          id: crypto.randomUUID(),
+          ...input,
+          adminComment: '',
+          reviewedBy: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        s.publicLoanRequests.push(rec);
+        return { ...rec };
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `INSERT INTO public_loan_requests (
+         reference, full_name, email, phone, offer_id, offer_title,
+         amount_cents, currency, duration_months, annual_rate_percent,
+         estimated_monthly_cents, message, status
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+      [
+        input.reference,
+        input.fullName,
+        input.email,
+        input.phone,
+        input.offerId,
+        input.offerTitle,
+        input.amountCents,
+        input.currency,
+        input.durationMonths,
+        input.annualRatePercent,
+        input.estimatedMonthlyCents,
+        input.message,
+        input.status,
+      ]
+    );
+    return this.mapPgPublicLoan(res.rows[0]);
+  }
+
+  async listPublicLoanRequests(): Promise<DbPublicLoanRequest[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        [...s.publicLoanRequests]
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .map((r) => ({ ...r }))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM public_loan_requests ORDER BY created_at DESC');
+    return res.rows.map((r) => this.mapPgPublicLoan(r));
+  }
+
+  async getPublicLoanRequestById(id: string): Promise<DbPublicLoanRequest | null> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const r = s.publicLoanRequests.find((x) => x.id === id);
+        return r ? { ...r } : null;
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM public_loan_requests WHERE id = $1', [id]);
+    return res.rowCount ? this.mapPgPublicLoan(res.rows[0]) : null;
+  }
+
+  async updatePublicLoanRequest(
+    id: string,
+    patch: Partial<Pick<DbPublicLoanRequest, 'status' | 'adminComment' | 'reviewedBy'>>
+  ): Promise<DbPublicLoanRequest | null> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const r = s.publicLoanRequests.find((x) => x.id === id);
+        if (!r) return null;
+        Object.assign(r, patch, { updatedAt: now });
+        return { ...r };
+      });
+    }
+    const sets: string[] = ['updated_at = NOW()'];
+    const vals: unknown[] = [];
+    let idx = 1;
+    if (patch.status !== undefined) {
+      sets.push(`status = $${idx++}`);
+      vals.push(patch.status);
+    }
+    if (patch.adminComment !== undefined) {
+      sets.push(`admin_comment = $${idx++}`);
+      vals.push(patch.adminComment);
+    }
+    if (patch.reviewedBy !== undefined) {
+      sets.push(`reviewed_by = $${idx++}`);
+      vals.push(patch.reviewedBy);
+    }
+    vals.push(id);
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `UPDATE public_loan_requests SET ${sets.join(', ')} WHERE id = $${idx} RETURNING *`,
+      vals
+    );
+    return res.rowCount ? this.mapPgPublicLoan(res.rows[0]) : null;
+  }
+
+  // ---------------------------------------------------------------------------
   // NOTIFICATIONS, DOCUMENTS & SUPPORT TICKETS
   // ---------------------------------------------------------------------------
   async createNotification(input: {
@@ -2814,6 +2951,7 @@ class BankStore {
       beneficiaries,
       transactions,
       financingRequests,
+      publicLoanRequests,
       notifications,
       documents,
       supportTickets,
@@ -2833,6 +2971,7 @@ class BankStore {
         : this.withLocalLock((s) => s.beneficiaries.map((b) => ({ ...b }))),
       this.listAllTransactions(),
       this.listAllFinancing(),
+      this.listPublicLoanRequests(),
       isPostgresConfigured
         ? this.getPool().then((p) =>
             p.query('SELECT * FROM notifications ORDER BY created_at DESC LIMIT 500').then((r) =>
@@ -2895,6 +3034,7 @@ class BankStore {
       beneficiaries,
       transactions,
       financingRequests,
+      publicLoanRequests,
       notifications,
       documents,
       supportTickets,

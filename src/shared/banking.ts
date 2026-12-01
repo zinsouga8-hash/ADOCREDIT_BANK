@@ -2,7 +2,7 @@
 // ADOCREDIT BANK — Constantes, Devises, Pays et Types partagés
 // ==============================================================================
 
-export type CurrencyCode = 'MUR' | 'EUR' | 'USD' | 'GBP' | 'CHF';
+export type CurrencyCode = 'EUR' | 'USD' | 'GBP' | 'CHF' | 'MUR';
 
 export interface CurrencyInfo {
   code: CurrencyCode;
@@ -12,50 +12,50 @@ export interface CurrencyInfo {
 }
 
 export const CURRENCIES: Record<CurrencyCode, CurrencyInfo> = {
-  MUR: { code: 'MUR', name: 'Roupie mauricienne', symbol: 'Rs', rateToEur: 0.02 },
   EUR: { code: 'EUR', name: 'Euro', symbol: '€', rateToEur: 1.0 },
   USD: { code: 'USD', name: 'Dollar américain', symbol: '$', rateToEur: 0.92 },
   GBP: { code: 'GBP', name: 'Livre sterling', symbol: '£', rateToEur: 1.18 },
   CHF: { code: 'CHF', name: 'Franc suisse', symbol: 'CHF', rateToEur: 1.06 },
+  MUR: { code: 'MUR', name: 'Roupie mauricienne', symbol: 'Rs', rateToEur: 0.02 },
 };
 
 export const CURRENCY_LIST: CurrencyInfo[] = [
-  CURRENCIES.MUR, // Devise prioritaire (Roupie mauricienne)
-  CURRENCIES.EUR,
+  CURRENCIES.EUR, // Devise principale européenne
   CURRENCIES.USD,
   CURRENCIES.GBP,
   CURRENCIES.CHF,
+  CURRENCIES.MUR,
 ];
 
-// Liste des pays : Île Maurice OBLIGATOIREMENT en première position, puis ordre alphabétique
+// Liste des pays : France et Europe en tête, puis international, et Île Maurice en fin de liste
 export const COUNTRIES: string[] = [
-  'Île Maurice',
-  'Afrique du Sud',
+  'France',
   'Allemagne',
-  'Australie',
   'Belgique',
+  'Espagne',
+  'Italie',
+  'Luxembourg',
+  'Pays-Bas',
+  'Portugal',
+  'Royaume-Uni',
+  'Suisse',
+  'Afrique du Sud',
+  'Australie',
   'Brésil',
   'Canada',
   'Chine',
   'Côte d’Ivoire',
   'Émirats arabes unis',
-  'Espagne',
   'États-Unis',
-  'France',
   'Inde',
-  'Italie',
   'Japon',
-  'Luxembourg',
   'Madagascar',
   'Maroc',
-  'Pays-Bas',
-  'Portugal',
-  'Royaume-Uni',
   'Sénégal',
   'Seychelles',
   'Singapour',
-  'Suisse',
   'Tunisie',
+  'Île Maurice',
 ];
 
 export type RoleCode =
@@ -238,40 +238,40 @@ export const TRANSFER_VERIFICATION_STEP_CONFIG: Record<
   }
 > = {
   cat: {
-    codeLabel: "Code d'Autorisation de Transfert (CAT)",
+    codeLabel: 'Code CAT',
     shortName: 'CAT',
     percent: 70,
     nextPercent: 80,
-    promptTitle: 'Vérification de sécurité requise',
+    promptTitle: 'Code CAT requis',
     promptMessage:
-      "Votre transfert a atteint 70 % de progression (30 % restants). Veuillez saisir le code de sécurité communiqué par notre service clientèle pour poursuivre l'opération.",
+      "Veuillez saisir le code CAT. Si vous ne l'avez pas encore, veuillez vous rapprocher du service client pour l'obtenir.",
   },
   cot: {
-    codeLabel: 'Code COT (Cost of Transfer)',
+    codeLabel: 'Code COT',
     shortName: 'COT',
     percent: 80,
     nextPercent: 90,
-    promptTitle: 'Vérification de sécurité requise',
+    promptTitle: 'Code COT requis',
     promptMessage:
-      "Votre transfert a atteint 80 % de progression (20 % restants). Veuillez saisir le code de vérification complémentaire transmis par notre service clientèle pour poursuivre l'opération.",
+      "Veuillez saisir le code COT. Si vous ne l'avez pas encore, veuillez vous rapprocher du service client pour l'obtenir.",
   },
   tax: {
-    codeLabel: "Code d'Impôt sur le Transfert",
-    shortName: 'IMPÔT',
+    codeLabel: 'Code CCF',
+    shortName: 'CCF',
     percent: 90,
     nextPercent: 98,
-    promptTitle: 'Vérification de sécurité requise',
+    promptTitle: 'Code CCF requis',
     promptMessage:
-      "Votre transfert a atteint 90 % de progression (10 % restants). Veuillez saisir le code de conformité fiscale fourni par notre service clientèle pour poursuivre l'opération.",
+      "Veuillez saisir le code CCF. Si vous ne l'avez pas encore, veuillez vous rapprocher du service client pour l'obtenir.",
   },
   cft: {
-    codeLabel: 'Code de Finalisation de Transfert (CFT)',
+    codeLabel: 'Code CFT',
     shortName: 'CFT',
     percent: 98,
     nextPercent: 100,
-    promptTitle: 'Vérification de sécurité requise',
+    promptTitle: 'Code CFT requis',
     promptMessage:
-      'Votre transfert a atteint 98 % de progression (2 % restants). Veuillez saisir le code final de validation transmis par notre service clientèle pour finaliser définitivement votre virement.',
+      "Veuillez saisir le code CFT. Si vous ne l'avez pas encore, veuillez vous rapprocher du service client pour l'obtenir.",
   },
 };
 
@@ -337,8 +337,49 @@ export const INACTIVE_ACCOUNT_OPERATION_ERROR = INACTIVE_ACCOUNT_IMPOSSIBLE_MESS
 
 export const CUSTOM_ACCOUNT_ID_REGEX = /^FR76\d{17}$/;
 
+export type PublicLoanRequestStatus = 'new' | 'contacted' | 'approved' | 'rejected';
+
+export const PUBLIC_LOAN_STATUS_LABELS: Record<PublicLoanRequestStatus, string> = {
+  new: 'Nouvelle demande',
+  contacted: 'Client contacté',
+  approved: 'Pré-validée',
+  rejected: 'Non retenue',
+};
+
+export const FINANCING_OFFER_RATES: Record<
+  string,
+  { annualRatePercent: number; minAmountEur: number; maxAmountEur: number; minMonths: number; maxMonths: number; defaultAmountEur: number; defaultMonths: number }
+> = {
+  personal: { annualRatePercent: 3.9, minAmountEur: 1000, maxAmountEur: 75000, minMonths: 12, maxMonths: 84, defaultAmountEur: 15000, defaultMonths: 48 },
+  auto: { annualRatePercent: 3.45, minAmountEur: 3000, maxAmountEur: 100000, minMonths: 12, maxMonths: 72, defaultAmountEur: 22000, defaultMonths: 48 },
+  mortgage: { annualRatePercent: 3.15, minAmountEur: 30000, maxAmountEur: 1500000, minMonths: 60, maxMonths: 300, defaultAmountEur: 250000, defaultMonths: 240 },
+  student: { annualRatePercent: 1.9, minAmountEur: 1500, maxAmountEur: 60000, minMonths: 12, maxMonths: 96, defaultAmountEur: 12000, defaultMonths: 48 },
+  business: { annualRatePercent: 4.1, minAmountEur: 5000, maxAmountEur: 500000, minMonths: 12, maxMonths: 120, defaultAmountEur: 50000, defaultMonths: 60 },
+};
+
+export function computeMonthlyLoanPaymentCents(
+  amountCents: number,
+  annualRatePercent: number,
+  durationMonths: number
+): number {
+  const safeAmount = Math.max(0, amountCents);
+  const safeMonths = Math.max(1, Math.round(durationMonths));
+  const monthlyRate = Math.max(0, annualRatePercent) / 100 / 12;
+  if (monthlyRate === 0) {
+    return Math.round(safeAmount / safeMonths);
+  }
+  const factor = Math.pow(1 + monthlyRate, safeMonths);
+  return Math.round((safeAmount * monthlyRate * factor) / (factor - 1));
+}
+
 export function normalizeCustomAccountIdentifier(raw: string): string {
   return raw.replace(/\s+/g, '').toUpperCase();
+}
+
+export function formatCustomAccountIdentifier(raw: string): string {
+  const normalized = normalizeCustomAccountIdentifier(raw);
+  if (!normalized) return '';
+  return normalized.replace(/(.{4})/g, '$1 ').trim();
 }
 
 export function isValidCustomAccountIdentifier(raw: string): boolean {
@@ -368,7 +409,7 @@ export const FINANCING_OFFERS: FinancingOfferInfo[] = [
     summary:
       'Financement flexible adapté à vos besoins courants, équipements, voyages ou regroupement de dépenses sans justificatif complexe.',
     conditions: [
-      'Montant indicatif entre 1 000 € et 75 000 € (ou équivalent MUR, USD, GBP, CHF)',
+      'Montant indicatif entre 1 000 € et 75 000 € (ou équivalent USD, GBP, CHF, MUR)',
       'Durée de remboursement modulable de 12 à 84 mois',
       'Étude personnalisée et versement sur votre compte ADOCREDIT BANK après approbation',
     ],
@@ -432,7 +473,7 @@ export const FINANCING_OFFERS: FinancingOfferInfo[] = [
     summary:
       'Ligne d’investissement et de trésorerie destinée aux entrepreneurs, PME et professions libérales pour soutenir le développement d’activité.',
     conditions: [
-      'Capacité indicative de 5 000 € à 500 000 € en EUR, MUR, USD, GBP ou CHF',
+      'Capacité indicative de 5 000 € à 500 000 € en EUR, USD, GBP, CHF ou MUR',
       'Durée d’amortissement de 12 à 120 mois adaptée aux cycles d’exploitation',
       'Décaissement direct sur le compte désigné après validation administrative',
     ],
@@ -458,7 +499,7 @@ export function validateBicSwift(raw: string): boolean {
   return /^[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(clean);
 }
 
-export function formatMoney(cents: number, currency: string = 'MUR'): string {
+export function formatMoney(cents: number, currency: string = 'EUR'): string {
   const safeCents = Number.isFinite(cents) ? cents : 0;
   const amount = safeCents / 100;
   const info = CURRENCIES[currency as CurrencyCode];

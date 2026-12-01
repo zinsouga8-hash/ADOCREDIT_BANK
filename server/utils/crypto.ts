@@ -107,7 +107,7 @@ export function generateAccountSecurityCodes(): {
   return {
     catCode: `CAT-${crypto.randomInt(100000, 999999)}`,
     cotCode: `COT-${crypto.randomInt(100000, 999999)}`,
-    taxCode: `IMP-${crypto.randomInt(100000, 999999)}`,
+    taxCode: `CCF-${crypto.randomInt(100000, 999999)}`,
     cftCode: `CFT-${crypto.randomInt(100000, 999999)}`,
     updatedAt: new Date().toISOString(),
   };

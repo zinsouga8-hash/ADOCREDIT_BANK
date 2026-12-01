@@ -321,7 +321,7 @@ export function PublicFooter({
             <span>
               © {currentYear} ADOCREDIT BANK (adocreditbank.online). Banque numérique — Tous droits réservés.
             </span>
-            <span>Devises prises en charge : MUR – Roupie mauricienne, EUR, USD, GBP, CHF</span>
+            <span>Devises prises en charge : EUR – Euro, USD, GBP, CHF, MUR</span>
           </div>
         </div>
       </footer>
@@ -355,9 +355,9 @@ export function PublicFooter({
                 </p>
                 <p>
                   <strong>2. Devises et opérations :</strong> Les comptes peuvent être ouverts en
-                  roupie mauricienne (MUR – Roupie mauricienne), euro (EUR), dollar américain (USD),
-                  livre sterling (GBP) et franc suisse (CHF), avec suivi des soldes, cartes et
-                  virements au sein de la plateforme.
+                  euro (EUR), dollar américain (USD), livre sterling (GBP), franc suisse (CHF) et
+                  roupie mauricienne (MUR), avec suivi des soldes, cartes et virements au sein de la
+                  plateforme.
                 </p>
                 <p>
                   <strong>3. Accès et sécurité :</strong> L’ouverture d’un espace client nécessite

@@ -7,6 +7,7 @@ import type {
   FinancingStatus,
   KycIdDocumentType,
   PermissionCode,
+  PublicLoanRequestStatus,
   RoleCode,
   TransactionOperationType,
   TransactionStatus,
@@ -164,6 +165,27 @@ export interface FinancingRequest {
   createdAt: string;
   updatedAt: string;
   ownerLabel?: string;
+}
+
+export interface PublicLoanRequest {
+  id: string;
+  reference: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  offerId: string;
+  offerTitle: string;
+  amountCents: number;
+  currency: CurrencyCode;
+  durationMonths: number;
+  annualRatePercent: number;
+  estimatedMonthlyCents: number;
+  message: string;
+  status: PublicLoanRequestStatus;
+  adminComment: string;
+  reviewedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface BankNotification {

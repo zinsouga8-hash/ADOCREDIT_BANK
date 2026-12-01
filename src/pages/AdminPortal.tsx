@@ -25,6 +25,7 @@ import type {
   BankCard,
   BankTransaction,
   FinancingRequest,
+  PublicLoanRequest,
   UserProfile,
 } from '../types/api.ts';
 import { BalanceChart } from '../components/BalanceChart.tsx';
@@ -86,6 +87,8 @@ interface AdminDashboardStats {
   pendingTransactions: number;
   totalFinancing: number;
   pendingFinancing: number;
+  totalPublicLoans?: number;
+  pendingPublicLoans?: number;
 }
 
 export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void }) {
@@ -111,6 +114,7 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
   const [cards, setCards] = useState<BankCard[]>([]);
   const [transactions, setTransactions] = useState<BankTransaction[]>([]);
   const [financing, setFinancing] = useState<FinancingRequest[]>([]);
+  const [publicLoans, setPublicLoans] = useState<PublicLoanRequest[]>([]);
   const [recentAudit, setRecentAudit] = useState<AuditLogEntry[]>([]);
 
   const perms = new Set<PermissionCode>(user?.permissions || []);
@@ -152,6 +156,9 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
         tasks.push(
           apiRequest<{ financing: FinancingRequest[] }>('/api/admin/financing').then((r) =>
             setFinancing(r.financing)
+          ),
+          apiRequest<{ publicLoans: PublicLoanRequest[] }>('/api/admin/public-loans').then((r) =>
+            setPublicLoans(r.publicLoans)
           )
         );
       }
@@ -238,6 +245,11 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
                       {stats?.pendingRegistrations}
                     </span>
                   )}
+                  {item.id === 'financing' && (stats?.pendingFinancing ?? 0) > 0 && (
+                    <span className="font-mono-tabular text-[11px] font-bold">
+                      {stats?.pendingFinancing}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -293,6 +305,11 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
                       {item.id === 'clients' && (stats?.pendingRegistrations ?? 0) > 0 && (
                         <span className="font-mono-tabular text-xs font-bold">
                           {stats?.pendingRegistrations}
+                        </span>
+                      )}
+                      {item.id === 'financing' && (stats?.pendingFinancing ?? 0) > 0 && (
+                        <span className="font-mono-tabular text-xs font-bold">
+                          {stats?.pendingFinancing}
                         </span>
                       )}
                     </button>
@@ -455,7 +472,7 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
                 <div className="min-w-0 lg:col-span-7">
                   <BalanceChart
                     points={txChartPoints}
-                    currency="MUR"
+                    currency="EUR"
                     title="Activité récente des transactions (montants nominaux)"
                   />
                 </div>
@@ -567,6 +584,7 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
           {tab === 'financing' && (
             <AdminFinancingView
               financing={financing}
+              publicLoans={publicLoans}
               canWrite={perms.has('financing:write')}
               onRefresh={loadAdminData}
             />

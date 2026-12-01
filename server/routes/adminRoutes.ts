@@ -5,6 +5,7 @@ import {
   CurrencyCode,
   FINANCING_STATUS_LABELS,
   KYC_ALLOWED_MIME_TYPES,
+  PUBLIC_LOAN_STATUS_LABELS,
   TX_STATUS_LABELS,
   formatMoney,
   isValidCustomAccountIdentifier,
@@ -271,12 +272,13 @@ router.use(requireAuth, requireAdminAccess);
 // -----------------------------------------------------------------------------
 router.get('/dashboard', requirePermission('admin:dashboard'), async (_req: AuthRequest, res) => {
   try {
-    const [users, accounts, cards, transactions, financing, auditLogs] = await Promise.all([
+    const [users, accounts, cards, transactions, financing, publicLoans, auditLogs] = await Promise.all([
       bankStore.listUsers(),
       bankStore.listAllAccounts(),
       bankStore.listAllCards(),
       bankStore.listAllTransactions(),
       bankStore.listAllFinancing(),
+      bankStore.listPublicLoanRequests(),
       bankStore.listAuditLogs(),
     ]);
 
@@ -298,8 +300,12 @@ router.get('/dashboard', requirePermission('admin:dashboard'), async (_req: Auth
       pendingCards: cards.filter((c) => c.status === 'pending').length,
       totalTransactions: transactions.length,
       pendingTransactions: transactions.filter((t) => t.status === 'pending' || t.status === 'processing').length,
-      totalFinancing: financing.length,
-      pendingFinancing: financing.filter((f) => f.status === 'submitted' || f.status === 'under_review').length,
+      totalFinancing: financing.length + publicLoans.length,
+      pendingFinancing:
+        financing.filter((f) => f.status === 'submitted' || f.status === 'under_review').length +
+        publicLoans.filter((p) => p.status === 'new').length,
+      totalPublicLoans: publicLoans.length,
+      pendingPublicLoans: publicLoans.filter((p) => p.status === 'new').length,
       backendMode: bankStore.getBackendMode(),
     };
 
@@ -575,7 +581,7 @@ const adminCreateClientSchema = z.object({
   address: z.string().trim().min(4).max(240),
   password: z.string().min(8).max(128),
   pin: z.string().trim().regex(/^\d{6}$/, 'Code PIN client à 6 chiffres requis'),
-  preferredCurrency: z.enum(['MUR', 'EUR', 'USD', 'GBP', 'CHF']).default('MUR'),
+  preferredCurrency: z.enum(['EUR', 'USD', 'GBP', 'CHF', 'MUR']).default('EUR'),
 });
 
 router.post('/clients', requirePermission('clients:write'), async (req: AuthRequest, res) => {
@@ -931,7 +937,7 @@ router.post('/accounts/:id/regenerate-codes', requirePermission('accounts:write'
       adminUserId: req.user!.id,
       targetUserId: account.userId,
       actionType: 'account.security_codes_regenerate',
-      reason: 'Régénération administrative des codes de sécurité (CAT, COT, IMPÔT, CFT)',
+      reason: 'Régénération administrative des codes de sécurité (CAT, COT, CCF, CFT)',
       payloadJson: { accountId: account.id, accountNumber: account.accountNumber },
     });
 
@@ -1522,6 +1528,79 @@ router.post('/financing/:id/decision', requirePermission('financing:write'), asy
   } catch (err) {
     console.error('[ADMIN-FINANCING-ERROR]', err);
     res.status(500).json({ error: 'Erreur lors de la décision sur le financement.' });
+  }
+});
+
+// Public visitor loan requests management
+router.get('/public-loans', requirePermission('financing:read'), async (_req, res) => {
+  try {
+    const publicLoans = await bankStore.listPublicLoanRequests();
+    res.json({ publicLoans });
+  } catch (err) {
+    console.error('[ADMIN-PUBLIC-LOANS-LIST-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de charger les demandes de prêt visiteurs.' });
+  }
+});
+
+router.post('/public-loans/:id/decision', requirePermission('financing:write'), async (req: AuthRequest, res) => {
+  try {
+    const schema = z.object({
+      status: z.enum(['contacted', 'approved', 'rejected']),
+      adminComment: z.string().trim().max(500).default(''),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Statut ou commentaire invalide.' });
+    }
+    const existing = await bankStore.getPublicLoanRequestById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Demande de prêt visiteur introuvable.' });
+    }
+
+    const updated = await bankStore.updatePublicLoanRequest(existing.id, {
+      status: parsed.data.status,
+      adminComment: parsed.data.adminComment,
+      reviewedBy: req.user!.id,
+    });
+
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: null,
+      actionType: 'public_loan.decision',
+      reason: parsed.data.adminComment || PUBLIC_LOAN_STATUS_LABELS[parsed.data.status],
+      payloadJson: {
+        publicLoanId: existing.id,
+        reference: existing.reference,
+        status: parsed.data.status,
+      },
+    });
+
+    if (parsed.data.status === 'approved' || parsed.data.status === 'rejected') {
+      void sendInstitutionalNotification({
+        to: existing.email,
+        subject: `ADOCREDIT BANK — Suivi de votre demande de prêt (${existing.reference})`,
+        title: `Mise à jour de votre dossier ${existing.reference}`,
+        paragraphs: [
+          `Bonjour ${existing.fullName},`,
+          parsed.data.adminComment ||
+            `Le statut de votre demande de prêt (${existing.offerTitle}) est désormais : ${PUBLIC_LOAN_STATUS_LABELS[parsed.data.status]}.`,
+        ],
+        summaryRows: [
+          { label: 'Référence', value: existing.reference },
+          { label: 'Type de prêt', value: existing.offerTitle },
+          { label: 'Montant', value: formatMoney(existing.amountCents, existing.currency) },
+          { label: 'Statut', value: PUBLIC_LOAN_STATUS_LABELS[parsed.data.status] },
+        ],
+      });
+    }
+
+    res.json({
+      publicLoan: updated,
+      message: `Demande visiteur ${existing.reference} mise à jour : ${PUBLIC_LOAN_STATUS_LABELS[parsed.data.status]}.`,
+    });
+  } catch (err) {
+    console.error('[ADMIN-PUBLIC-LOAN-DECISION-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de mettre à jour la demande de prêt visiteur.' });
   }
 });
 
