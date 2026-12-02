@@ -125,3 +125,8 @@ export function generateSimExpiry(): string {
   const year = String((now.getFullYear() + 4) % 100).padStart(2, '0');
   return `${month}/${year}`;
 }
+
+export function generateSimCvv(): string {
+  return String(crypto.randomInt(100, 999));
+}
+

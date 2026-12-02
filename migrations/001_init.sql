@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS account_balances (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 4. CARTES BANCAIRES SIMULÉES (AUCUN PAN RÉEL, AUCUN CVV, AUCUN PIN)
+-- 4. CARTES BANCAIRES SIMULÉES (AUCUN PAN RÉEL — CVV DÉMO MASQUÉ & SOLDE DÉMO)
 CREATE TABLE IF NOT EXISTS cards (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -128,6 +128,8 @@ CREATE TABLE IF NOT EXISTS cards (
   tier_label VARCHAR(64) NOT NULL,
   holder_name VARCHAR(120) NOT NULL,
   expiry_sim VARCHAR(10) NOT NULL,            -- Ex: 12/29
+  cvv_sim VARCHAR(4) NOT NULL DEFAULT '',     -- Code de démonstration fictif masqué
+  balance_cents BIGINT NOT NULL DEFAULT 0 CHECK (balance_cents >= 0),
   daily_limit_cents BIGINT NOT NULL DEFAULT 15000000,
   monthly_limit_cents BIGINT NOT NULL DEFAULT 60000000,
   status VARCHAR(24) NOT NULL DEFAULT 'pending', -- pending | active | blocked | deactivated | replaced | rejected
@@ -136,8 +138,66 @@ CREATE TABLE IF NOT EXISTS cards (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE cards ADD COLUMN IF NOT EXISTS cvv_sim VARCHAR(4) NOT NULL DEFAULT '';
+ALTER TABLE cards ADD COLUMN IF NOT EXISTS balance_cents BIGINT NOT NULL DEFAULT 0;
+
 CREATE INDEX IF NOT EXISTS idx_cards_user ON cards(user_id);
 CREATE INDEX IF NOT EXISTS idx_cards_account ON cards(account_id);
+
+-- 4B. OPÉRATIONS SUR CARTE (CRÉDITS / DÉBITS ADMIN & RECHARGEMENTS)
+CREATE TABLE IF NOT EXISTS card_transactions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  reference VARCHAR(48) NOT NULL UNIQUE,
+  card_id UUID NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  account_id UUID NULL REFERENCES accounts(id) ON DELETE SET NULL,
+  operation_type VARCHAR(40) NOT NULL, -- admin_credit | admin_debit | account_topup | deposit_topup | merchant_payment
+  direction VARCHAR(12) NOT NULL CHECK (direction IN ('credit', 'debit')),
+  amount_cents BIGINT NOT NULL CHECK (amount_cents > 0),
+  currency VARCHAR(8) NOT NULL DEFAULT 'EUR',
+  balance_after_cents BIGINT NOT NULL CHECK (balance_after_cents >= 0),
+  description TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  status VARCHAR(24) NOT NULL DEFAULT 'completed', -- completed | rejected
+  idempotency_key VARCHAR(100) NULL,
+  admin_user_id UUID NULL REFERENCES users(id) ON DELETE SET NULL,
+  linked_transaction_id UUID NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_card_tx_card ON card_transactions(card_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_card_tx_user ON card_transactions(user_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_card_tx_idempotency ON card_transactions(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+
+-- 4C. SUIVI DE LIVRAISON DE CARTE (6 ÉTAPES)
+CREATE TABLE IF NOT EXISTS delivery_requests (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  reference VARCHAR(48) NOT NULL UNIQUE,
+  card_id UUID NOT NULL UNIQUE REFERENCES cards(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  recipient_name VARCHAR(160) NOT NULL,
+  shipping_address TEXT NOT NULL DEFAULT '',
+  current_step INTEGER NOT NULL DEFAULT 1 CHECK (current_step BETWEEN 1 AND 6),
+  status VARCHAR(24) NOT NULL DEFAULT 'pending', -- pending | in_progress | shipped | delivered
+  tracking_note TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_delivery_user ON delivery_requests(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS delivery_steps (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  delivery_request_id UUID NOT NULL REFERENCES delivery_requests(id) ON DELETE CASCADE,
+  step_number INTEGER NOT NULL CHECK (step_number BETWEEN 1 AND 6),
+  step_key VARCHAR(40) NOT NULL,
+  title VARCHAR(140) NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  status VARCHAR(24) NOT NULL DEFAULT 'pending', -- pending | in_progress | completed
+  completed_at TIMESTAMPTZ NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (delivery_request_id, step_number)
+);
 
 -- 5. BÉNÉFICIAIRES
 CREATE TABLE IF NOT EXISTS beneficiaries (
@@ -355,3 +415,94 @@ INSERT INTO permissions (code, description) VALUES
   ('admins:manage', 'Créer des administrateurs et gérer les rôles/permissions'),
   ('system:backup', 'Exporter les sauvegardes et modifier les paramètres système')
 ON CONFLICT (code) DO NOTHING;
+
+-- 10. MOYENS DE DÉPÔT & DEMANDES DE DÉPÔT (VALIDATION ADMIN OBLIGATOIRE)
+CREATE TABLE IF NOT EXISTS deposit_methods (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name VARCHAR(140) NOT NULL,
+  short_description TEXT NOT NULL DEFAULT '',
+  instructions TEXT NOT NULL DEFAULT '',
+  display_info TEXT NOT NULL DEFAULT '',
+  currency VARCHAR(8) NOT NULL DEFAULT 'EUR',
+  status VARCHAR(20) NOT NULL DEFAULT 'active', -- active | inactive
+  is_usdt_demo BOOLEAN NOT NULL DEFAULT FALSE,
+  created_by UUID NULL REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_deposit_methods_status ON deposit_methods(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS deposit_requests (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  reference VARCHAR(48) NOT NULL UNIQUE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  account_id UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  method_id UUID NOT NULL REFERENCES deposit_methods(id) ON DELETE RESTRICT,
+  method_name VARCHAR(140) NOT NULL,
+  amount_cents BIGINT NOT NULL CHECK (amount_cents > 0),
+  currency VARCHAR(8) NOT NULL DEFAULT 'EUR',
+  comment TEXT NOT NULL DEFAULT '',
+  proof_file_name VARCHAR(255) NULL,
+  proof_mime_type VARCHAR(100) NULL,
+  proof_size_bytes INTEGER NOT NULL DEFAULT 0,
+  proof_base64_data TEXT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'pending_validation', -- pending_validation | approved | rejected | info_requested
+  admin_comment TEXT NOT NULL DEFAULT '',
+  reviewed_by UUID NULL REFERENCES users(id) ON DELETE SET NULL,
+  reviewed_by_label VARCHAR(160) NOT NULL DEFAULT '',
+  reviewed_at TIMESTAMPTZ NULL,
+  transaction_id UUID NULL REFERENCES transactions(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_deposit_requests_user ON deposit_requests(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_deposit_requests_status ON deposit_requests(status, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_deposit_requests_tx_once ON deposit_requests(transaction_id) WHERE transaction_id IS NOT NULL;
+
+-- Vues de compatibilité nominative
+CREATE OR REPLACE VIEW virtual_cards AS SELECT * FROM cards;
+CREATE OR REPLACE VIEW account_transactions AS SELECT * FROM transactions;
+
+-- 11. SÉCURITÉ ROW-LEVEL SECURITY (RLS) POUR SUPABASE DATA API
+DO $$
+BEGIN
+  ALTER TABLE accounts ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE account_balances ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE cards ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE card_transactions ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE transactions ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE deposit_methods ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE deposit_requests ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE delivery_requests ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE delivery_steps ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE audit_logs ENABLE ROW LEVEL SECURITY;
+EXCEPTION WHEN others THEN
+  NULL;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'cards' AND policyname = 'cards_owner_read') THEN
+    CREATE POLICY cards_owner_read ON cards FOR SELECT USING (auth.uid() = user_id);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'card_transactions' AND policyname = 'card_tx_owner_read') THEN
+    CREATE POLICY card_tx_owner_read ON card_transactions FOR SELECT USING (auth.uid() = user_id);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'deposit_methods' AND policyname = 'deposit_methods_active_read') THEN
+    CREATE POLICY deposit_methods_active_read ON deposit_methods FOR SELECT USING (status = 'active');
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'deposit_requests' AND policyname = 'deposit_requests_owner_read') THEN
+    CREATE POLICY deposit_requests_owner_read ON deposit_requests FOR SELECT USING (auth.uid() = user_id);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'delivery_requests' AND policyname = 'delivery_requests_owner_read') THEN
+    CREATE POLICY delivery_requests_owner_read ON delivery_requests FOR SELECT USING (auth.uid() = user_id);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'transactions' AND policyname = 'transactions_owner_read') THEN
+    CREATE POLICY transactions_owner_read ON transactions FOR SELECT USING (auth.uid() = user_id);
+  END IF;
+EXCEPTION WHEN others THEN
+  NULL;
+END $$;
+

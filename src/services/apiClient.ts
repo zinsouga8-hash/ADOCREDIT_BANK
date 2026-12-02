@@ -17,7 +17,7 @@ const API_BASE_URL = (
   .trim()
   .replace(/\/+$/, '');
 
-function resolveApiUrl(path: string): string {
+export function resolveApiUrl(path: string): string {
   if (/^https?:\/\//i.test(path)) return path;
   return API_BASE_URL ? `${API_BASE_URL}${path}` : path;
 }

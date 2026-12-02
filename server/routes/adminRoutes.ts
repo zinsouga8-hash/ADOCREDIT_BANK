@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   COUNTRIES,
   CurrencyCode,
+  DEPOSIT_REQUEST_STATUS_LABELS,
   FINANCING_STATUS_LABELS,
   KYC_ALLOWED_MIME_TYPES,
   PUBLIC_LOAN_STATUS_LABELS,
@@ -29,6 +30,7 @@ import {
   generateRef,
   generateSessionToken,
   generateSimAccountNumber,
+  generateSimCvv,
   generateSimExpiry,
   generateSimMaskedPan,
   hashPassword,
@@ -268,19 +270,41 @@ router.post('/login', verifyCsrfHeader, adminAuthLimiter, async (req, res) => {
 router.use(requireAuth, requireAdminAccess);
 
 // -----------------------------------------------------------------------------
-// A. ADMIN DASHBOARD
+// A. ADMIN LIVE SYNC STREAM (SSE) & DASHBOARD
 // -----------------------------------------------------------------------------
+router.get('/events', requirePermission('admin:dashboard'), (req: AuthRequest, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  res.write(`data: ${JSON.stringify({ type: 'connected', at: new Date().toISOString() })}\n\n`);
+
+  const unsub = bankStore.subscribeBankEvents((ev) => {
+    res.write(`data: ${JSON.stringify(ev)}\n\n`);
+  });
+  const keepAlive = setInterval(() => {
+    res.write(': ping\n\n');
+  }, 25000);
+
+  req.on('close', () => {
+    clearInterval(keepAlive);
+    unsub();
+  });
+});
+
 router.get('/dashboard', requirePermission('admin:dashboard'), async (_req: AuthRequest, res) => {
   try {
-    const [users, accounts, cards, transactions, financing, publicLoans, auditLogs] = await Promise.all([
-      bankStore.listUsers(),
-      bankStore.listAllAccounts(),
-      bankStore.listAllCards(),
-      bankStore.listAllTransactions(),
-      bankStore.listAllFinancing(),
-      bankStore.listPublicLoanRequests(),
-      bankStore.listAuditLogs(),
-    ]);
+    const [users, accounts, cards, transactions, financing, publicLoans, auditLogs, depositRequests] =
+      await Promise.all([
+        bankStore.listUsers(),
+        bankStore.listAllAccounts(),
+        bankStore.listAllCards(),
+        bankStore.listAllTransactions(),
+        bankStore.listAllFinancing(),
+        bankStore.listPublicLoanRequests(),
+        bankStore.listAuditLogs(),
+        bankStore.listDepositRequests(),
+      ]);
 
     const clients = users.filter((u) => u.roles.includes('client'));
     const stats = {
@@ -306,6 +330,10 @@ router.get('/dashboard', requirePermission('admin:dashboard'), async (_req: Auth
         publicLoans.filter((p) => p.status === 'new').length,
       totalPublicLoans: publicLoans.length,
       pendingPublicLoans: publicLoans.filter((p) => p.status === 'new').length,
+      totalDepositRequests: depositRequests.length,
+      pendingDepositRequests: depositRequests.filter(
+        (d) => d.status === 'pending_validation' || d.status === 'info_requested'
+      ).length,
       backendMode: bankStore.getBackendMode(),
     };
 
@@ -1115,18 +1143,218 @@ router.post('/accounts/:id/adjust-balance', requirePermission('accounts:write'),
 });
 
 // -----------------------------------------------------------------------------
-// D. CARDS MANAGEMENT
+// D. CARDS MANAGEMENT, BALANCE ADJUSTMENT (CREDIT/DEBIT) & 6-STEP DELIVERY
 // -----------------------------------------------------------------------------
 router.get('/cards', requirePermission('cards:read'), async (_req, res) => {
   try {
-    const [cards, users] = await Promise.all([bankStore.listAllCards(), bankStore.listUsers()]);
-    const userMap = new Map(users.map((u) => [u.id, `${u.firstName} ${u.lastName} (${u.clientCode})`]));
-    res.json({
-      cards: cards.map((c) => ({ ...c, ownerLabel: userMap.get(c.userId) || 'Inconnu' })),
-    });
+    const [cards, users, accounts] = await Promise.all([
+      bankStore.listAllCards(),
+      bankStore.listUsers(),
+      bankStore.listAllAccounts(),
+    ]);
+    const userObjMap = new Map(users.map((u) => [u.id, u]));
+    const accMap = new Map(accounts.map((a) => [a.id, a]));
+    const enriched = await Promise.all(
+      cards.map(async (c) => {
+        const u = userObjMap.get(c.userId);
+        const acc = accMap.get(c.accountId);
+        const deliv = await bankStore.getDeliveryRequestByCardId(c.id);
+        return {
+          ...c,
+          ownerLabel: u ? `${u.firstName} ${u.lastName} (${u.clientCode})` : 'Inconnu',
+          ownerName: u ? `${u.firstName} ${u.lastName}` : 'Client inconnu',
+          ownerEmail: u?.email || '',
+          accountNumber: acc?.accountNumber || '',
+          ibanSim: acc?.ibanSim || '',
+          accountCurrency: acc?.currency || 'EUR',
+          deliveryRequest: deliv ? { ...deliv.request, steps: deliv.steps } : null,
+        };
+      })
+    );
+    res.json({ cards: enriched });
   } catch (err) {
     console.error('[ADMIN-CARDS-LIST-ERROR]', err);
     res.status(500).json({ error: 'Impossible de charger les cartes bancaires.' });
+  }
+});
+
+router.get('/cards/:id/details', requirePermission('cards:read'), async (req, res) => {
+  try {
+    const card = await bankStore.getCardById(req.params.id);
+    if (!card) return res.status(404).json({ error: 'Carte introuvable.' });
+
+    const [owner, account, cardTransactions] = await Promise.all([
+      bankStore.getUserById(card.userId),
+      bankStore.getAccountById(card.accountId),
+      bankStore.listCardTransactionsByCard(card.id),
+    ]);
+    const delivery = await bankStore.ensureDeliveryRequestForCard({
+      cardId: card.id,
+      userId: card.userId,
+      recipientName: card.holderName,
+      shippingAddress: owner ? `${owner.address}, ${owner.country}` : 'Adresse client vérifiée',
+      initialStep: card.status === 'active' ? 2 : 1,
+    });
+
+    res.json({
+      card: {
+        ...card,
+        ownerLabel: owner ? `${owner.firstName} ${owner.lastName} (${owner.clientCode})` : 'Inconnu',
+        ownerName: owner ? `${owner.firstName} ${owner.lastName}` : 'Client inconnu',
+        ownerEmail: owner?.email || '',
+        accountNumber: account?.accountNumber || '',
+        ibanSim: account?.ibanSim || '',
+        accountCurrency: account?.currency || 'EUR',
+        deliveryRequest: { ...delivery.request, steps: delivery.steps },
+      },
+      owner: owner ? sanitizeUser(owner) : null,
+      account,
+      cardTransactions,
+      deliveryRequest: { ...delivery.request, steps: delivery.steps },
+    });
+  } catch (err) {
+    console.error('[ADMIN-CARD-DETAILS-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de charger le détail de la carte.' });
+  }
+});
+
+router.post('/cards/:id/balance', requirePermission('cards:write'), async (req: AuthRequest, res) => {
+  try {
+    const schema = z.object({
+      direction: z.enum(['credit', 'debit']),
+      amount: z.number().positive('Le montant doit être strictement positif.').max(10_000_000),
+      currency: z.enum(['EUR', 'USD', 'GBP', 'CHF', 'MUR']).default('EUR'),
+      reason: z.string().trim().min(2, 'Veuillez saisir un motif ou commentaire.').max(240),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Paramètres invalides.' });
+    }
+
+    const amountCents = Math.round(parsed.data.amount * 100);
+    const result = await bankStore.adminAdjustCardBalance({
+      cardId: req.params.id,
+      direction: parsed.data.direction,
+      amountCents,
+      currency: parsed.data.currency as CurrencyCode,
+      reason: parsed.data.reason,
+      adminUserId: req.user!.id,
+    });
+
+    await bankStore.createNotification({
+      userId: result.card.userId,
+      category: 'card',
+      title:
+        parsed.data.direction === 'credit'
+          ? `Carte créditée (${result.card.maskedPanSim})`
+          : `Carte débitée (${result.card.maskedPanSim})`,
+      message: `${parsed.data.direction === 'credit' ? '+' : '-'}${formatMoney(
+        result.cardTx.amountCents,
+        result.cardTx.currency
+      )} sur votre carte ${result.card.maskedPanSim} — Motif : ${parsed.data.reason}`,
+      emailSent: false,
+    });
+
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: result.card.userId,
+      actionType: `card.balance_${parsed.data.direction}`,
+      reason: parsed.data.reason,
+      payloadJson: {
+        cardId: result.card.id,
+        direction: parsed.data.direction,
+        amountCents: result.cardTx.amountCents,
+        currency: result.cardTx.currency,
+        balanceAfterCents: result.card.balanceCents,
+        cardTxRef: result.cardTx.reference,
+      },
+    });
+
+    const meta = getClientMeta(req);
+    await bankStore.recordAuditLog({
+      actorUserId: req.user!.id,
+      actorEmail: req.user!.email,
+      action: `admin.card_${parsed.data.direction}`,
+      operationType: 'card',
+      outcome: 'success',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      detailsJson: {
+        cardId: result.card.id,
+        amountCents: result.cardTx.amountCents,
+        currency: result.cardTx.currency,
+        reason: parsed.data.reason,
+      },
+    });
+
+    bankStore.emitBankEvent('card_balance_updated', result.card.userId);
+    bankStore.emitBankEvent('cards_updated', result.card.userId);
+    bankStore.emitBankEvent('transactions_updated', result.card.userId);
+
+    res.status(201).json({
+      card: result.card,
+      cardTx: result.cardTx,
+      transaction: result.linkedTx,
+    });
+  } catch (err: any) {
+    const code = String(err?.message || '');
+    if (code === 'INSUFFICIENT_CARD_FUNDS') {
+      return res.status(400).json({
+        error: 'Solde de la carte insuffisant pour effectuer ce débit.',
+      });
+    }
+    if (code === 'CARD_NOT_FOUND') {
+      return res.status(404).json({ error: 'Carte introuvable.' });
+    }
+    console.error('[ADMIN-CARD-BALANCE-ERROR]', err);
+    res.status(400).json({ error: 'Impossible de modifier le solde de la carte.' });
+  }
+});
+
+router.post('/cards/:id/delivery/advance', requirePermission('cards:write'), async (req: AuthRequest, res) => {
+  try {
+    const schema = z.object({
+      stepNumber: z.number().int().min(1).max(6),
+      trackingNote: z.string().trim().max(240).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Étape de livraison invalide (1 à 6).' });
+    }
+
+    const result = await bankStore.updateCardDeliveryStep({
+      cardId: req.params.id,
+      stepNumber: parsed.data.stepNumber,
+      trackingNote: parsed.data.trackingNote,
+    });
+
+    await bankStore.createNotification({
+      userId: result.request.userId,
+      category: 'card',
+      title: `Suivi livraison carte (${result.request.reference})`,
+      message: `Étape ${result.request.currentStep}/6 atteinte : ${
+        result.steps.find((s) => s.stepNumber === result.request.currentStep)?.title || 'Mise à jour'
+      }.`,
+      emailSent: false,
+    });
+
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: result.request.userId,
+      actionType: 'card.delivery_update',
+      reason: parsed.data.trackingNote || `Passage à l'étape ${parsed.data.stepNumber}/6`,
+      payloadJson: { cardId: req.params.id, stepNumber: parsed.data.stepNumber },
+    });
+
+    bankStore.emitBankEvent('delivery_updated', result.request.userId);
+    bankStore.emitBankEvent('cards_updated', result.request.userId);
+
+    res.json({ deliveryRequest: { ...result.request, steps: result.steps } });
+  } catch (err: any) {
+    if (err?.message === 'CARD_NOT_FOUND') {
+      return res.status(404).json({ error: 'Carte introuvable.' });
+    }
+    res.status(400).json({ error: 'Impossible de mettre à jour le suivi de livraison.' });
   }
 });
 
@@ -1155,10 +1383,20 @@ router.post('/cards/:id/decision', requirePermission('cards:write'), async (req:
         tierLabel: card.tierLabel,
         holderName: card.holderName,
         expirySim: generateSimExpiry(),
+        cvvSim: generateSimCvv(),
+        balanceCents: card.balanceCents || 0,
         dailyLimitCents: card.dailyLimitCents,
         monthlyLimitCents: card.monthlyLimitCents,
         status: 'active',
         replacedFromCardId: card.id,
+      });
+      const owner = await bankStore.getUserById(card.userId);
+      await bankStore.ensureDeliveryRequestForCard({
+        cardId: updated.id,
+        userId: updated.userId,
+        recipientName: updated.holderName,
+        shippingAddress: owner ? `${owner.address}, ${owner.country}` : 'Adresse vérifiée',
+        initialStep: 2,
       });
     } else {
       const statusMap: Record<string, typeof card.status> = {
@@ -1170,6 +1408,16 @@ router.post('/cards/:id/decision', requirePermission('cards:write'), async (req:
         block: 'blocked',
       };
       updated = (await bankStore.updateCard(card.id, { status: statusMap[action] }))!;
+      if (action === 'approve' || action === 'activate') {
+        const currentDeliv = await bankStore.getDeliveryRequestByCardId(card.id);
+        if (!currentDeliv || currentDeliv.request.currentStep < 2) {
+          await bankStore.updateCardDeliveryStep({
+            cardId: card.id,
+            stepNumber: 2,
+            trackingNote: 'Carte approuvée et activée par l’administration',
+          });
+        }
+      }
     }
 
     await bankStore.createNotification({
@@ -1188,6 +1436,7 @@ router.post('/cards/:id/decision', requirePermission('cards:write'), async (req:
       payloadJson: { cardId: card.id },
     });
 
+    bankStore.emitBankEvent('cards_updated', card.userId);
     res.json({ card: updated });
   } catch (err) {
     console.error('[ADMIN-CARD-DECISION-ERROR]', err);
@@ -1219,6 +1468,7 @@ router.patch('/cards/:id/limits', requirePermission('cards:write'), async (req: 
       payloadJson: { cardId: card.id, ...parsed.data },
     });
 
+    bankStore.emitBankEvent('cards_updated', card.userId);
     res.json({ card: updated });
   } catch (err) {
     console.error('[ADMIN-CARD-LIMITS-ERROR]', err);
@@ -1845,4 +2095,273 @@ router.get('/backup', requirePermission('system:backup'), async (req: AuthReques
   }
 });
 
+// -----------------------------------------------------------------------------
+// I. MOYENS DE DÉPÔT (CRUD) & DEMANDES DE DÉPÔT (VALIDATION ADMIN)
+// -----------------------------------------------------------------------------
+router.get('/deposit-methods', requirePermission('accounts:read'), async (_req, res) => {
+  const methods = await bankStore.listDepositMethods(false);
+  res.json({ methods });
+});
+
+const depositMethodSchema = z.object({
+  name: z.string().trim().min(2, 'Nom requis').max(140),
+  shortDescription: z.string().trim().min(2, 'Description courte requise').max(400),
+  instructions: z.string().trim().min(2, 'Instructions requises').max(2000),
+  displayInfo: z.string().trim().max(500).default(''),
+  currency: z.enum(['EUR', 'USD', 'GBP', 'CHF', 'MUR']).default('EUR'),
+  status: z.enum(['active', 'inactive']).default('active'),
+  isUsdtDemo: z.boolean().default(false),
+});
+
+router.post('/deposit-methods', requirePermission('accounts:write'), async (req: AuthRequest, res) => {
+  try {
+    const parsed = depositMethodSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Données invalides.' });
+    }
+    const method = await bankStore.createDepositMethod({
+      ...parsed.data,
+      currency: parsed.data.currency as CurrencyCode,
+      createdBy: req.user!.id,
+    });
+
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: null,
+      actionType: 'deposit_method.create',
+      reason: `Création du moyen de dépôt : ${method.name}`,
+      payloadJson: { methodId: method.id, status: method.status, currency: method.currency },
+    });
+
+    bankStore.emitBankEvent('deposit_methods_updated');
+    res.status(201).json({ method });
+  } catch (err) {
+    console.error('[ADMIN-CREATE-DEPOSIT-METHOD-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de créer le moyen de dépôt.' });
+  }
+});
+
+router.patch('/deposit-methods/:id', requirePermission('accounts:write'), async (req: AuthRequest, res) => {
+  try {
+    const parsed = depositMethodSchema.partial().safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Paramètres invalides.' });
+    }
+    const updated = await bankStore.updateDepositMethod(req.params.id, {
+      ...parsed.data,
+      ...(parsed.data.currency ? { currency: parsed.data.currency as CurrencyCode } : {}),
+    });
+    if (!updated) return res.status(404).json({ error: 'Moyen de dépôt introuvable.' });
+
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: null,
+      actionType: 'deposit_method.update',
+      reason: `Mise à jour du moyen de dépôt : ${updated.name}`,
+      payloadJson: { methodId: updated.id, patch: parsed.data },
+    });
+
+    bankStore.emitBankEvent('deposit_methods_updated');
+    res.json({ method: updated });
+  } catch (err) {
+    console.error('[ADMIN-UPDATE-DEPOSIT-METHOD-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de mettre à jour le moyen de dépôt.' });
+  }
+});
+
+router.delete('/deposit-methods/:id', requirePermission('accounts:write'), async (req: AuthRequest, res) => {
+  try {
+    const deleted = await bankStore.deleteDepositMethod(req.params.id);
+    if (!deleted) return res.status(404).json({ error: 'Moyen de dépôt introuvable.' });
+
+    await bankStore.recordAdminAction({
+      adminUserId: req.user!.id,
+      targetUserId: null,
+      actionType: 'deposit_method.delete',
+      reason: 'Suppression d’un moyen de dépôt',
+      payloadJson: { methodId: req.params.id },
+    });
+
+    bankStore.emitBankEvent('deposit_methods_updated');
+    res.json({ message: 'Moyen de dépôt supprimé.' });
+  } catch (err: any) {
+    if (err?.message === 'METHOD_IN_USE') {
+      return res.status(400).json({
+        error:
+          'Ce moyen de dépôt est rattaché à des demandes existantes : veuillez le désactiver plutôt que le supprimer.',
+      });
+    }
+    res.status(500).json({ error: 'Impossible de supprimer ce moyen de dépôt.' });
+  }
+});
+
+router.get('/deposit-requests', requirePermission('transactions:read'), async (_req, res) => {
+  try {
+    const [requests, users, accounts] = await Promise.all([
+      bankStore.listDepositRequests(),
+      bankStore.listUsers(),
+      bankStore.listAllAccounts(),
+    ]);
+    const userMap = new Map(users.map((u) => [u.id, u]));
+    const accMap = new Map(accounts.map((a) => [a.id, a]));
+
+    res.json({
+      depositRequests: requests.map(({ proofBase64Data: _raw, ...r }) => {
+        const u = userMap.get(r.userId);
+        const acc = accMap.get(r.accountId);
+        return {
+          ...r,
+          hasProof: Boolean(r.proofFileName),
+          ownerName: u ? `${u.firstName} ${u.lastName}` : 'Client inconnu',
+          ownerEmail: u?.email || '',
+          accountNumber: acc?.accountNumber || '',
+          ibanSim: acc?.ibanSim || '',
+        };
+      }),
+    });
+  } catch (err) {
+    console.error('[ADMIN-DEPOSIT-REQUESTS-ERROR]', err);
+    res.status(500).json({ error: 'Impossible de charger les demandes de dépôt.' });
+  }
+});
+
+router.get('/deposit-requests/:id/proof', requirePermission('transactions:read'), async (req, res) => {
+  const dr = await bankStore.getDepositRequestById(req.params.id, true);
+  if (!dr) return res.status(404).json({ error: 'Demande de dépôt introuvable.' });
+  if (!dr.proofBase64Data || !dr.proofFileName) {
+    return res.status(404).json({ error: 'Aucun justificatif attaché.' });
+  }
+  const buf = Buffer.from(dr.proofBase64Data, 'base64');
+  res.setHeader('Content-Type', dr.proofMimeType || 'application/octet-stream');
+  res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(dr.proofFileName)}"`);
+  res.send(buf);
+});
+
+router.post('/deposit-requests/:id/decision', requirePermission('transactions:write'), async (req: AuthRequest, res) => {
+  try {
+    const schema = z.object({
+      action: z.enum(['approve', 'reject', 'request_info']),
+      comment: z.string().trim().max(500).optional().default(''),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Décision invalide.' });
+
+    const { action, comment } = parsed.data;
+    if ((action === 'reject' || action === 'request_info') && comment.trim().length < 3) {
+      return res.status(400).json({
+        error: 'Un motif ou commentaire explicatif (3 caractères min.) est obligatoire pour ce statut.',
+      });
+    }
+
+    const adminLabel = `${req.user!.firstName} ${req.user!.lastName} (${req.user!.clientCode})`;
+    const result = await bankStore.reviewDepositRequest({
+      requestId: req.params.id,
+      adminUserId: req.user!.id,
+      adminLabel,
+      action,
+      comment,
+    });
+
+    if (!result.alreadyProcessed) {
+      const owner = await bankStore.getUserById(result.request.userId);
+      const statusLabel = DEPOSIT_REQUEST_STATUS_LABELS[result.request.status];
+      const titleMap: Record<string, string> = {
+        approve: `Dépôt validé et crédité (${result.request.reference})`,
+        reject: `Demande de dépôt rejetée (${result.request.reference})`,
+        request_info: `Informations complémentaires demandées (${result.request.reference})`,
+      };
+
+      await bankStore.createNotification({
+        userId: result.request.userId,
+        category: 'transaction',
+        title: titleMap[action],
+        message: `${formatMoney(result.request.amountCents, result.request.currency)} (${result.request.methodName}) — ${
+          action === 'approve'
+            ? 'Le montant a été crédité sur votre compte.'
+            : result.request.adminComment
+        }`,
+        emailSent: false,
+      });
+
+      if (owner) {
+        void sendInstitutionalNotification({
+          to: owner.email,
+          subject: `ADOCREDIT BANK — Dépôt ${result.request.reference} : ${statusLabel}`,
+          title: titleMap[action],
+          paragraphs: [
+            `Bonjour ${owner.firstName} ${owner.lastName},`,
+            action === 'approve'
+              ? 'Votre demande de dépôt a été approuvée par notre administration et créditée sur votre compte.'
+              : `Votre demande de dépôt est désormais au statut « ${statusLabel} ». Commentaire : ${result.request.adminComment}`,
+          ],
+          summaryRows: [
+            { label: 'Référence', value: result.request.reference },
+            { label: 'Moyen de dépôt', value: result.request.methodName },
+            { label: 'Montant', value: formatMoney(result.request.amountCents, result.request.currency) },
+            { label: 'Statut', value: statusLabel },
+          ],
+        }).catch(() => {});
+      }
+
+      await bankStore.recordAdminAction({
+        adminUserId: req.user!.id,
+        targetUserId: result.request.userId,
+        actionType: `deposit_request.${action}`,
+        reason: result.request.adminComment || `Décision ${action}`,
+        payloadJson: {
+          depositRequestId: result.request.id,
+          reference: result.request.reference,
+          amountCents: result.request.amountCents,
+          transactionId: result.request.transactionId,
+        },
+      });
+
+      const meta = getClientMeta(req);
+      await bankStore.recordAuditLog({
+        actorUserId: req.user!.id,
+        actorEmail: req.user!.email,
+        action: `admin.deposit_request_${action}`,
+        operationType: 'deposit',
+        outcome: 'success',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        detailsJson: {
+          depositRequestId: result.request.id,
+          reference: result.request.reference,
+          amountCents: result.request.amountCents,
+        },
+      });
+
+      bankStore.emitBankEvent('deposit_requests_updated', result.request.userId);
+      if (action === 'approve') {
+        bankStore.emitBankEvent('accounts_updated', result.request.userId);
+        bankStore.emitBankEvent('transactions_updated', result.request.userId);
+      }
+    }
+
+    res.json({
+      depositRequest: {
+        ...result.request,
+        hasProof: Boolean(result.request.proofFileName),
+      },
+      transaction: result.transaction,
+      alreadyProcessed: result.alreadyProcessed,
+      message: result.alreadyProcessed
+        ? 'Cette demande a déjà été validée et créditée (aucun double crédit effectué).'
+        : undefined,
+    });
+  } catch (err: any) {
+    const code = String(err?.message || '');
+    if (code === 'DEPOSIT_REQUEST_NOT_FOUND') {
+      return res.status(404).json({ error: 'Demande de dépôt introuvable.' });
+    }
+    if (code === 'DEPOSIT_ALREADY_APPROVED' || code === 'DEPOSIT_ALREADY_REJECTED') {
+      return res.status(400).json({ error: 'Cette demande de dépôt a déjà reçu une décision définitive.' });
+    }
+    console.error('[ADMIN-DEPOSIT-DECISION-ERROR]', err);
+    res.status(400).json({ error: err?.message || 'Impossible de traiter cette demande de dépôt.' });
+  }
+});
+
 export default router;
+

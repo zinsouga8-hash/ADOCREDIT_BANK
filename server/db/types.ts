@@ -1,9 +1,13 @@
 import type {
   AccountStatus,
   AccountType,
+  CardDeliveryStepKey,
   CardStatus,
+  CardTransactionType,
   CardType,
   CurrencyCode,
+  DepositMethodStatus,
+  DepositRequestStatus,
   FinancingStatus,
   KycIdDocumentType,
   PublicLoanRequestStatus,
@@ -113,6 +117,8 @@ export interface DbCard {
   tierLabel: string;
   holderName: string;
   expirySim: string;
+  cvvSim: string;
+  balanceCents: number;
   dailyLimitCents: number;
   monthlyLimitCents: number;
   status: CardStatus;
@@ -281,3 +287,88 @@ export interface SystemSettingsMap {
   allowNewRegistrations: boolean;
   simulationNotice: string;
 }
+
+export interface DbCardTransaction {
+  id: string;
+  reference: string;
+  cardId: string;
+  userId: string;
+  accountId: string | null;
+  operationType: CardTransactionType;
+  direction: 'credit' | 'debit';
+  amountCents: number;
+  currency: CurrencyCode;
+  balanceAfterCents: number;
+  description: string;
+  reason: string;
+  status: 'completed' | 'rejected';
+  idempotencyKey: string | null;
+  adminUserId: string | null;
+  linkedTransactionId: string | null;
+  createdAt: string;
+}
+
+export interface DbDepositMethod {
+  id: string;
+  name: string;
+  shortDescription: string;
+  instructions: string;
+  displayInfo: string;
+  currency: CurrencyCode;
+  status: DepositMethodStatus;
+  isUsdtDemo: boolean;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DbDepositRequest {
+  id: string;
+  reference: string;
+  userId: string;
+  accountId: string;
+  methodId: string;
+  methodName: string;
+  amountCents: number;
+  currency: CurrencyCode;
+  comment: string;
+  proofFileName: string | null;
+  proofMimeType: string | null;
+  proofSizeBytes: number;
+  proofBase64Data: string | null;
+  status: DepositRequestStatus;
+  adminComment: string;
+  reviewedBy: string | null;
+  reviewedByLabel: string;
+  reviewedAt: string | null;
+  transactionId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DbDeliveryStep {
+  id: string;
+  deliveryRequestId: string;
+  stepNumber: number;
+  stepKey: CardDeliveryStepKey;
+  title: string;
+  description: string;
+  status: 'pending' | 'in_progress' | 'completed';
+  completedAt: string | null;
+  updatedAt: string;
+}
+
+export interface DbDeliveryRequest {
+  id: string;
+  reference: string;
+  cardId: string;
+  userId: string;
+  recipientName: string;
+  shippingAddress: string;
+  currentStep: number;
+  status: 'pending' | 'in_progress' | 'shipped' | 'delivered';
+  trackingNote: string;
+  createdAt: string;
+  updatedAt: string;
+}
+

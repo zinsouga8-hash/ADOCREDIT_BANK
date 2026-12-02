@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  ArrowDownLeft,
   ArrowLeft,
   CreditCard,
   FileCheck2,
@@ -10,6 +11,7 @@ import {
   Menu,
   Moon,
   RefreshCw,
+  Settings2,
   ShieldAlert,
   Sun,
   Users,
@@ -18,12 +20,14 @@ import {
 } from 'lucide-react';
 import { PermissionCode, ROLE_LABELS, TX_TYPE_LABELS, formatMoney } from '../shared/banking.ts';
 import { useAuth } from '../context/AuthContext.tsx';
-import { apiRequest } from '../services/apiClient.ts';
+import { apiRequest, resolveApiUrl } from '../services/apiClient.ts';
 import type {
   AuditLogEntry,
   BankAccount,
   BankCard,
   BankTransaction,
+  DepositMethod,
+  DepositRequest,
   FinancingRequest,
   PublicLoanRequest,
   UserProfile,
@@ -37,6 +41,10 @@ import {
   AdminFinancingView,
   AdminTransactionsView,
 } from '../components/admin/AdminCardsTxFinancing.tsx';
+import {
+  AdminDepositMethodsView,
+  AdminDepositRequestsView,
+} from '../components/admin/AdminDepositsViews.tsx';
 import { AdminAuditAndSystemView, AdminStaffView } from '../components/admin/AdminGovernanceViews.tsx';
 
 type AdminTab =
@@ -44,6 +52,8 @@ type AdminTab =
   | 'clients'
   | 'accounts'
   | 'cards'
+  | 'deposits'
+  | 'deposit_methods'
   | 'transactions'
   | 'financing'
   | 'staff'
@@ -54,6 +64,8 @@ const VALID_ADMIN_TABS = new Set<AdminTab>([
   'clients',
   'accounts',
   'cards',
+  'deposits',
+  'deposit_methods',
   'transactions',
   'financing',
   'staff',
@@ -89,6 +101,8 @@ interface AdminDashboardStats {
   pendingFinancing: number;
   totalPublicLoans?: number;
   pendingPublicLoans?: number;
+  totalDepositRequests?: number;
+  pendingDepositRequests?: number;
 }
 
 export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void }) {
@@ -115,6 +129,8 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
   const [transactions, setTransactions] = useState<BankTransaction[]>([]);
   const [financing, setFinancing] = useState<FinancingRequest[]>([]);
   const [publicLoans, setPublicLoans] = useState<PublicLoanRequest[]>([]);
+  const [depositMethods, setDepositMethods] = useState<DepositMethod[]>([]);
+  const [depositRequests, setDepositRequests] = useState<DepositRequest[]>([]);
   const [recentAudit, setRecentAudit] = useState<AuditLogEntry[]>([]);
 
   const perms = new Set<PermissionCode>(user?.permissions || []);
@@ -137,7 +153,10 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
       }
       if (activePerms.has('accounts:read')) {
         tasks.push(
-          apiRequest<{ accounts: BankAccount[] }>('/api/admin/accounts').then((r) => setAccounts(r.accounts))
+          apiRequest<{ accounts: BankAccount[] }>('/api/admin/accounts').then((r) => setAccounts(r.accounts)),
+          apiRequest<{ methods: DepositMethod[] }>('/api/admin/deposit-methods').then((r) =>
+            setDepositMethods(r.methods)
+          )
         );
       }
       if (activePerms.has('cards:read')) {
@@ -149,6 +168,9 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
         tasks.push(
           apiRequest<{ transactions: BankTransaction[] }>('/api/admin/transactions').then((r) =>
             setTransactions(r.transactions)
+          ),
+          apiRequest<{ depositRequests: DepositRequest[] }>('/api/admin/deposit-requests').then((r) =>
+            setDepositRequests(r.depositRequests)
           )
         );
       }
@@ -184,7 +206,28 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
       void loadAdminData();
     };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(resolveApiUrl('/api/admin/events'), { withCredentials: true });
+      es.onmessage = (ev) => {
+        try {
+          const parsed = JSON.parse(ev.data);
+          if (parsed?.type && parsed.type !== 'connected') {
+            void loadAdminData();
+          }
+        } catch {
+          // ignore
+        }
+      };
+    } catch {
+      // ignore SSE fallback errors
+    }
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      if (es) es.close();
+    };
   }, [loadAdminData]);
 
   const navItems: Array<{
@@ -196,7 +239,14 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
     { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard, visible: true },
     { id: 'clients', label: 'Clients', icon: Users, visible: perms.has('clients:read') },
     { id: 'accounts', label: 'Comptes', icon: Wallet, visible: perms.has('accounts:read') },
-    { id: 'cards', label: 'Cartes bancaires', icon: CreditCard, visible: perms.has('cards:read') },
+    { id: 'cards', label: 'Cartes', icon: CreditCard, visible: perms.has('cards:read') },
+    { id: 'deposits', label: 'Dépôts', icon: ArrowDownLeft, visible: perms.has('transactions:read') },
+    {
+      id: 'deposit_methods',
+      label: 'Moyens de dépôt',
+      icon: Settings2,
+      visible: perms.has('accounts:read'),
+    },
     { id: 'transactions', label: 'Transactions', icon: Activity, visible: perms.has('transactions:read') },
     { id: 'financing', label: 'Financements', icon: Landmark, visible: perms.has('financing:read') },
     { id: 'staff', label: 'Profil & Sécurité', icon: ShieldAlert, visible: perms.has('admins:manage') },
@@ -243,6 +293,16 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
                   {item.id === 'clients' && (stats?.pendingRegistrations ?? 0) > 0 && (
                     <span className="font-mono-tabular text-[11px] font-bold">
                       {stats?.pendingRegistrations}
+                    </span>
+                  )}
+                  {item.id === 'cards' && (stats?.pendingCards ?? 0) > 0 && (
+                    <span className="font-mono-tabular text-[11px] font-bold">
+                      {stats?.pendingCards}
+                    </span>
+                  )}
+                  {item.id === 'deposits' && (stats?.pendingDepositRequests ?? 0) > 0 && (
+                    <span className="font-mono-tabular text-[11px] font-bold">
+                      {stats?.pendingDepositRequests}
                     </span>
                   )}
                   {item.id === 'financing' && (stats?.pendingFinancing ?? 0) > 0 && (
@@ -305,6 +365,16 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
                       {item.id === 'clients' && (stats?.pendingRegistrations ?? 0) > 0 && (
                         <span className="font-mono-tabular text-xs font-bold">
                           {stats?.pendingRegistrations}
+                        </span>
+                      )}
+                      {item.id === 'cards' && (stats?.pendingCards ?? 0) > 0 && (
+                        <span className="font-mono-tabular text-xs font-bold">
+                          {stats?.pendingCards}
+                        </span>
+                      )}
+                      {item.id === 'deposits' && (stats?.pendingDepositRequests ?? 0) > 0 && (
+                        <span className="font-mono-tabular text-xs font-bold">
+                          {stats?.pendingDepositRequests}
                         </span>
                       )}
                       {item.id === 'financing' && (stats?.pendingFinancing ?? 0) > 0 && (
@@ -571,6 +641,20 @@ export function AdminPortal({ onSwitchToClient }: { onSwitchToClient: () => void
             <AdminCardsView
               cards={cards}
               canWrite={perms.has('cards:write')}
+              onRefresh={loadAdminData}
+            />
+          )}
+          {tab === 'deposits' && (
+            <AdminDepositRequestsView
+              depositRequests={depositRequests}
+              canWrite={perms.has('transactions:write')}
+              onRefresh={loadAdminData}
+            />
+          )}
+          {tab === 'deposit_methods' && (
+            <AdminDepositMethodsView
+              methods={depositMethods}
+              canWrite={perms.has('accounts:write')}
               onRefresh={loadAdminData}
             />
           )}

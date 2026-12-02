@@ -8,12 +8,15 @@ import {
   CheckCircle2,
   Copy,
   FileText,
+  Info,
   KeyRound,
   Lock,
   Mail,
+  Paperclip,
   Plus,
   RefreshCw,
   ShieldCheck,
+  Upload,
 } from 'lucide-react';
 import {
   ACCOUNT_TYPE_LABELS,
@@ -21,7 +24,10 @@ import {
   COUNTRIES,
   CURRENCY_LIST,
   CurrencyCode,
+  DEPOSIT_REQUEST_STATUS_LABELS,
   INACTIVE_ACCOUNT_IMPOSSIBLE_MESSAGE,
+  KYC_ALLOWED_MIME_TYPES,
+  KYC_MAX_FILE_BYTES,
   TRANSFER_VERIFICATION_STEP_CONFIG,
   TX_TYPE_LABELS,
   convertCents,
@@ -34,9 +40,16 @@ import {
 } from '../../shared/banking.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { apiRequest, downloadAuthenticatedFile } from '../../services/apiClient.ts';
-import type { BankAccount, BankTransaction, Beneficiary } from '../../types/api.ts';
+import type {
+  BankAccount,
+  BankTransaction,
+  Beneficiary,
+  DepositMethod,
+  DepositRequest,
+} from '../../types/api.ts';
 import { StatusText } from '../StatusText.tsx';
 import { SupportContactCard } from '../SupportContactCard.tsx';
+import { UsdtDemoBanner } from '../UsdtDemoBanner.tsx';
 
 export function AccountsView({
   accounts,
@@ -1647,68 +1660,169 @@ export function TransfersView({
 
 export function DepositView({
   accounts,
+  depositMethods = [],
+  depositRequests = [],
+  preselectedMethodId,
+  onClearPreselectedMethod,
   onRefresh,
   onNavigateSupport,
 }: {
   accounts: BankAccount[];
+  depositMethods?: DepositMethod[];
+  depositRequests?: DepositRequest[];
+  preselectedMethodId?: string;
+  onClearPreselectedMethod?: () => void;
   onRefresh: () => Promise<void>;
   onNavigateSupport?: () => void;
 }) {
   const usableAccounts = accounts.filter((a) => a.status !== 'closed' && a.status !== 'rejected');
+  const activeMethods = depositMethods.filter((m) => m.status === 'active');
+
   const [accountId, setAccountId] = useState(usableAccounts[0]?.id || '');
-  const [amount, setAmount] = useState('5000');
-  const [description, setDescription] = useState('Dépôt de fonds');
+  const [selectedMethodId, setSelectedMethodId] = useState<string>(
+    preselectedMethodId || activeMethods[0]?.id || ''
+  );
+  const [step, setStep] = useState<'form' | 'confirm'>('form');
+  const [amount, setAmount] = useState('500');
+  const [comment, setComment] = useState('');
+  const [proof, setProof] = useState<{
+    fileName: string;
+    mimeType: string;
+    base64Data: string;
+    sizeBytes: number;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [feedbackType, setFeedbackType] = useState<'info' | 'success' | 'error'>('info');
   const [inactiveBlocked, setInactiveBlocked] = useState(false);
 
-  const selected = usableAccounts.find((a) => a.id === accountId) || usableAccounts[0];
+  useEffect(() => {
+    if (preselectedMethodId && activeMethods.some((m) => m.id === preselectedMethodId)) {
+      setSelectedMethodId(preselectedMethodId);
+      setStep('form');
+      onClearPreselectedMethod?.();
+    } else if (!selectedMethodId && activeMethods[0]) {
+      setSelectedMethodId(activeMethods[0].id);
+    }
+  }, [preselectedMethodId, activeMethods.length]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const selectedAccount = usableAccounts.find((a) => a.id === accountId) || usableAccounts[0];
+  const selectedMethod = activeMethods.find((m) => m.id === selectedMethodId) || activeMethods[0] || null;
+  const parsedAmount = Number(amount);
+  const amountValid = Number.isFinite(parsedAmount) && parsedAmount > 0 && parsedAmount <= 10_000_000;
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) {
+      setProof(null);
+      return;
+    }
+    if (!KYC_ALLOWED_MIME_TYPES.includes(file.type as any)) {
+      setFeedback('Format de justificatif non autorisé (formats acceptés : JPEG, PNG, WEBP, PDF).');
+      setFeedbackType('error');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > KYC_MAX_FILE_BYTES) {
+      setFeedback('Le justificatif ne doit pas dépasser 4 Mo.');
+      setFeedbackType('error');
+      e.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const base64Data = result.includes(',') ? result.split(',')[1] : result;
+      setProof({
+        fileName: file.name,
+        mimeType: file.type,
+        base64Data,
+        sizeBytes: file.size,
+      });
+      setFeedback('');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleContinue = (e: React.FormEvent) => {
     e.preventDefault();
+    setFeedback('');
+    setInactiveBlocked(false);
+    if (!selectedAccount || !selectedMethod) {
+      setFeedback('Veuillez sélectionner un compte et un moyen de dépôt actif.');
+      setFeedbackType('error');
+      return;
+    }
+    if (!amountValid) {
+      setFeedback('Veuillez saisir un montant strictement positif.');
+      setFeedbackType('error');
+      return;
+    }
+    setStep('confirm');
+  };
+
+  const handleSubmitRequest = async () => {
+    if (!selectedAccount || !selectedMethod) return;
     setLoading(true);
     setFeedback('');
     setInactiveBlocked(false);
     try {
-      const res = await apiRequest<{ transaction: BankTransaction }>('/api/client/transactions/deposit', {
+      const res = await apiRequest<{ depositRequest: DepositRequest }>('/api/client/deposit-requests', {
         method: 'POST',
         body: {
-          accountId: selected?.id,
-          amount: Number(amount),
-          description,
+          accountId: selectedAccount.id,
+          methodId: selectedMethod.id,
+          amount: parsedAmount,
+          comment: comment.trim(),
+          proof: proof
+            ? {
+                fileName: proof.fileName,
+                mimeType: proof.mimeType,
+                base64Data: proof.base64Data,
+              }
+            : null,
         },
       });
       await onRefresh();
-      setFeedback(`Dépôt enregistré avec succès (${res.transaction.reference}).`);
+      setStep('form');
+      setComment('');
+      setProof(null);
+      setFeedback(
+        `Demande de dépôt enregistrée (${res.depositRequest.reference}) au statut « En attente de validation ». Votre solde sera crédité uniquement après validation par l’administration.`
+      );
+      setFeedbackType('success');
     } catch (err: any) {
       if (err?.data?.accountInactive) {
         setInactiveBlocked(true);
         setFeedback(INACTIVE_ACCOUNT_IMPOSSIBLE_MESSAGE);
       } else {
-        setFeedback(err.message);
+        setFeedback(err.message || 'Impossible de soumettre la demande de dépôt.');
       }
+      setFeedbackType('error');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
+    <div className="mx-auto max-w-4xl space-y-6">
       <div>
         <h2 className="font-display text-2xl font-bold text-[#0B1F3A] dark:text-white">
-          Dépôts de fonds
+          Dépôts de fonds (validation administrative)
         </h2>
         <p className="text-sm text-[#64748B] dark:text-slate-400">
-          Créditez l’un de vos comptes bancaires actifs.
+          Sélectionnez un moyen de dépôt configuré par ADOCREDIT BANK, consultez les instructions et soumettez votre demande pour vérification. Aucun fonds réel n’est collecté sur cette plateforme de démonstration.
         </p>
       </div>
 
       {feedback && (
         <div
           className={`space-y-3 rounded-lg border px-4 py-3 text-sm ${
-            inactiveBlocked
+            inactiveBlocked || feedbackType === 'error'
               ? 'border-red-400 bg-red-50 text-red-900 dark:border-red-700 dark:bg-red-950/50 dark:text-red-100'
-              : 'border-slate-300 bg-[#F4F6F9] text-[#0B1F3A] dark:border-slate-700 dark:bg-[#142D4E] dark:text-white'
+              : feedbackType === 'success'
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-950 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-100'
+                : 'border-slate-300 bg-[#F4F6F9] text-[#0B1F3A] dark:border-slate-700 dark:bg-[#142D4E] dark:text-white'
           }`}
         >
           {inactiveBlocked && (
@@ -1734,60 +1848,328 @@ export function DepositView({
         </div>
       )}
 
-      <form
-        onSubmit={handleSubmit}
-        className="space-y-5 rounded-lg border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
-      >
-        <div>
-          <label className="mb-1.5 block text-xs font-semibold">Compte concerné</label>
-          <select
-            value={selected?.id || ''}
-            onChange={(e) => setAccountId(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
-          >
-            {usableAccounts.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.label} ({a.currency}) — Solde : {formatMoney(a.availableBalanceCents, a.currency)}
-              </option>
+      {activeMethods.length === 0 ? (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100">
+          Aucun moyen de dépôt actif n’est actuellement disponible. Veuillez contacter le service client pour obtenir assistance.
+        </div>
+      ) : (
+        <div className="space-y-6">
+          {/* Active Deposit Methods Grid */}
+          <div className="space-y-2">
+            <div className="text-xs font-semibold tracking-wide text-[#64748B] uppercase">
+              1. Choisissez un moyen de dépôt disponible
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {activeMethods.map((method) => {
+                const isSelected = selectedMethod?.id === method.id;
+                return (
+                  <button
+                    key={method.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedMethodId(method.id);
+                      setStep('form');
+                    }}
+                    className={`flex flex-col justify-between rounded-xl border p-4 text-left transition-all ${
+                      isSelected
+                        ? 'border-[#0B1F3A] bg-[#F4F6F9] ring-2 ring-[#0B1F3A]/15 dark:border-white dark:bg-[#142D4E]'
+                        : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-[#0B1F3A]/40'
+                    }`}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="font-display text-sm font-bold text-[#0B1F3A] dark:text-white">
+                          {method.name}
+                        </span>
+                        <span className="shrink-0 font-mono-tabular text-[11px] font-semibold text-[#64748B] dark:text-slate-300">
+                          {method.currency}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#64748B] dark:text-slate-300">
+                        {method.shortDescription}
+                      </p>
+                    </div>
+                    <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2 text-[11px] font-semibold text-[#0B1F3A] dark:border-slate-800 dark:text-slate-200">
+                      <span>{method.isUsdtDemo ? 'Affichage USDT démo' : 'Méthode standard'}</span>
+                      <span>{isSelected ? 'Sélectionné ✓' : 'Choisir →'}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {selectedMethod && (
+            <div className="space-y-4">
+              {selectedMethod.isUsdtDemo && (
+                <UsdtDemoBanner method={selectedMethod} />
+              )}
+
+              <div className="rounded-xl border border-slate-200 bg-[#F4F6F9]/80 p-4 sm:p-5 dark:border-slate-800 dark:bg-[#142D4E]/40">
+                <div className="flex items-center gap-2 text-xs font-bold tracking-wide text-[#0B1F3A] uppercase dark:text-white">
+                  <Info className="h-4 w-4 shrink-0 text-blue-600" />
+                  <span>Instructions — {selectedMethod.name}</span>
+                </div>
+                <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#334155] dark:text-slate-200">
+                  {selectedMethod.instructions}
+                </p>
+                {selectedMethod.displayInfo && !selectedMethod.isUsdtDemo && (
+                  <div className="mt-3 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 font-mono-tabular text-xs text-[#0B1F3A] dark:border-slate-700 dark:bg-[#0B1F3A] dark:text-slate-100">
+                    {selectedMethod.displayInfo}
+                  </div>
+                )}
+              </div>
+
+              {step === 'form' ? (
+                <form
+                  onSubmit={handleContinue}
+                  className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40"
+                >
+                  <div className="text-xs font-semibold tracking-wide text-[#64748B] uppercase">
+                    2. Détails de la demande de dépôt
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1.5 block text-xs font-semibold">Compte bénéficiaire</label>
+                      <select
+                        value={selectedAccount?.id || ''}
+                        onChange={(e) => setAccountId(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+                      >
+                        {usableAccounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.label} ({a.currency}) — {formatMoney(a.availableBalanceCents, a.currency)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="mb-1.5 block text-xs font-semibold">
+                        Montant déclaré ({selectedAccount?.currency || selectedMethod.currency})
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="1"
+                        max="10000000"
+                        required
+                        value={amount}
+                        onChange={(e) => setAmount(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono-tabular text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/20 dark:text-amber-200">
+                    Votre solde ne sera pas crédité automatiquement lors de l’envoi. La demande passera en statut « En attente de validation » jusqu’à vérification et approbation par un administrateur.
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={!selectedAccount || !amountValid}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                  >
+                    <span>Continuer vers la confirmation</span>
+                  </button>
+                </form>
+              ) : (
+                <div className="space-y-4 rounded-xl border border-[#2563EB]/40 bg-white p-4 sm:p-6 dark:border-blue-800 dark:bg-[#0B1F3A]/50">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-sm font-bold text-[#0B1F3A] dark:text-white">
+                      3. Récapitulatif et justificatif de demande
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setStep('form')}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#2563EB] hover:underline"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" />
+                      <span>Modifier</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 rounded-lg bg-[#F4F6F9] p-4 text-xs sm:grid-cols-3 dark:bg-[#142D4E]/60">
+                    <div>
+                      <div className="text-[#64748B] dark:text-slate-300">Moyen choisi</div>
+                      <div className="mt-0.5 font-semibold text-[#0B1F3A] dark:text-white">
+                        {selectedMethod.name}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[#64748B] dark:text-slate-300">Compte cible</div>
+                      <div className="mt-0.5 font-semibold text-[#0B1F3A] dark:text-white">
+                        {selectedAccount?.label} ({selectedAccount?.accountNumber})
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[#64748B] dark:text-slate-300">Montant déclaré</div>
+                      <div className="mt-0.5 font-mono-tabular text-sm font-bold text-[#0B1F3A] dark:text-white">
+                        {selectedAccount ? formatMoney(Math.round(parsedAmount * 100), selectedAccount.currency) : amount}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold">
+                      Commentaire ou référence déclarative (optionnel)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={500}
+                      value={comment}
+                      onChange={(e) => setComment(e.target.value)}
+                      placeholder="Ex. : Référence de bordereau de démonstration..."
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold">
+                      Preuve ou justificatif (optionnel · JPEG, PNG, WEBP, PDF · 4 Mo max.)
+                    </label>
+                    <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-dashed border-slate-300 bg-[#F4F6F9]/60 px-4 py-3 text-xs hover:bg-[#F4F6F9] dark:border-slate-700 dark:bg-[#0B1F3A]">
+                      <span className="flex items-center gap-2 truncate text-[#0B1F3A] dark:text-slate-200">
+                        <Upload className="h-4 w-4 shrink-0 text-[#2563EB]" />
+                        <span className="truncate">
+                          {proof
+                            ? `${proof.fileName} (${Math.max(1, Math.round(proof.sizeBytes / 1024))} Ko)`
+                            : 'Joindre un justificatif de demande...'}
+                        </span>
+                      </span>
+                      {proof && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            setProof(null);
+                          }}
+                          className="shrink-0 font-semibold text-red-600 hover:underline"
+                        >
+                          Retirer
+                        </button>
+                      )}
+                      <input
+                        type="file"
+                        accept=".jpg,.jpeg,.png,.webp,.pdf"
+                        onChange={handleFileChange}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex flex-col gap-2.5 sm:flex-row">
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => void handleSubmitRequest()}
+                      className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-emerald-600 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>{loading ? 'Envoi en cours...' : 'Soumettre la demande'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => setStep('form')}
+                      className="rounded-lg border border-slate-300 px-4 py-3 text-sm font-medium hover:bg-[#F4F6F9] dark:border-slate-700"
+                    >
+                      Retour
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Suivi des demandes de dépôt du client */}
+      <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-[#0B1F3A]/40">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-base font-bold text-[#0B1F3A] dark:text-white">
+              Mes demandes de dépôt ({depositRequests.length})
+            </h3>
+            <p className="text-xs text-[#64748B]">
+              Suivez en direct la validation de vos demandes et les commentaires de l’administration.
+            </p>
+          </div>
+        </div>
+
+        {depositRequests.length === 0 ? (
+          <div className="py-6 text-center text-xs text-[#64748B]">
+            Aucune demande de dépôt soumise pour le moment.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {depositRequests.map((dr) => (
+              <div key={dr.id} className="space-y-2 py-3.5 text-xs">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="font-mono-tabular font-bold text-[#0B1F3A] dark:text-white">
+                      {dr.reference} · {dr.methodName}
+                    </div>
+                    <div className="text-[11px] text-[#64748B]">
+                      {new Date(dr.createdAt).toLocaleString('fr-FR')}
+                      {dr.accountNumber ? ` · Compte ${dr.accountNumber}` : ''}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-mono-tabular text-sm font-bold text-[#0B1F3A] dark:text-white">
+                      {formatMoney(dr.amountCents, dr.currency)}
+                    </div>
+                    <StatusText status={dr.status} />
+                  </div>
+                </div>
+
+                {dr.comment && (
+                  <div className="text-[#334155] dark:text-slate-300">
+                    Note client : {dr.comment}
+                  </div>
+                )}
+
+                {dr.adminComment && (
+                  <div
+                    className={`rounded-lg border px-3 py-2 text-xs ${
+                      dr.status === 'rejected'
+                        ? 'border-red-200 bg-red-50 text-red-900 dark:border-red-800/60 dark:bg-red-950/30 dark:text-red-200'
+                        : dr.status === 'info_requested'
+                          ? 'border-blue-200 bg-blue-50 text-blue-900 dark:border-blue-800/60 dark:bg-blue-950/30 dark:text-blue-200'
+                          : 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-200'
+                    }`}
+                  >
+                    <span className="font-semibold">Administration : </span>
+                    {dr.adminComment}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {dr.hasProof && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void downloadAuthenticatedFile(
+                          `/api/client/deposit-requests/${dr.id}/proof`,
+                          dr.proofFileName || `Justificatif-${dr.reference}`
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-700 dark:text-slate-200"
+                    >
+                      <Paperclip className="h-3 w-3" />
+                      <span>{dr.proofFileName || 'Justificatif'}</span>
+                    </button>
+                  )}
+                  <span className="text-[11px] text-[#64748B]">
+                    Statut : {DEPOSIT_REQUEST_STATUS_LABELS[dr.status]}
+                  </span>
+                </div>
+              </div>
             ))}
-          </select>
-        </div>
-
-        <div>
-          <label className="mb-1.5 block text-xs font-semibold">
-            Montant ({selected?.currency || 'EUR'})
-          </label>
-          <input
-            type="number"
-            step="0.01"
-            min="1"
-            required
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono-tabular text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
-          />
-        </div>
-
-        <div>
-          <label className="mb-1.5 block text-xs font-semibold">Libellé de l’opération</label>
-          <input
-            type="text"
-            required
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
-          />
-        </div>
-
-        <button
-          type="submit"
-          disabled={loading || !selected}
-          className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
-        >
-          <ArrowDownLeft className="h-4 w-4" />
-          <span>{loading ? 'Traitement...' : 'Créditer le compte'}</span>
-        </button>
-      </form>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

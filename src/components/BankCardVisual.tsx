@@ -1,23 +1,27 @@
 import { useState } from 'react';
-import { CARD_TYPE_LABELS } from '../shared/banking.ts';
+import { Eye, EyeOff } from 'lucide-react';
+import { CARD_TYPE_LABELS, formatMoney } from '../shared/banking.ts';
 import type { BankCard } from '../types/api.ts';
 
 interface BankCardVisualProps {
   card: BankCard;
   compact?: boolean;
+  currency?: string;
 }
 
-export function BankCardVisual({ card, compact = false }: BankCardVisualProps) {
+export function BankCardVisual({ card, compact = false, currency }: BankCardVisualProps) {
   const [imgError, setImgError] = useState(false);
+  const [showCvv, setShowCvv] = useState(false);
 
   const isPremium = card.cardType === 'premium';
   const isBlocked = card.status === 'blocked';
   const isInactive = card.status === 'deactivated' || card.status === 'replaced' || card.status === 'rejected';
+  const displayCurrency = currency || card.accountCurrency || 'EUR';
 
   return (
     <div
       className={`relative overflow-hidden rounded-xl border border-[#142D4E] bg-[#0B1F3A] text-white shadow-sm select-none ${
-        compact ? 'p-4' : 'p-6'
+        compact ? 'p-4' : 'p-5 sm:p-6'
       } ${isInactive ? 'opacity-65' : ''}`}
       style={{ aspectRatio: '1.586 / 1' }}
     >
@@ -49,13 +53,17 @@ export function BankCardVisual({ card, compact = false }: BankCardVisualProps) {
               {CARD_TYPE_LABELS[card.cardType]}
             </div>
           </div>
-          <div className="border border-white/40 px-2 py-0.5 text-[10px] font-semibold tracking-widest text-white">
-            CARTE BANCAIRE
+          <div className="text-right">
+            <div className="border border-white/40 px-2 py-0.5 text-[10px] font-semibold tracking-widest text-white">
+              CARTE DÉMO
+            </div>
+            <div className="mt-1 font-mono-tabular text-xs font-bold text-emerald-300">
+              {formatMoney(card.balanceCents ?? 0, displayCurrency)}
+            </div>
           </div>
         </div>
 
         <div className="my-auto flex items-center gap-3 pt-2">
-          {/* Geometric EMV chip SVG */}
           <svg
             width="36"
             height="26"
@@ -76,18 +84,30 @@ export function BankCardVisual({ card, compact = false }: BankCardVisualProps) {
           <div className="font-mono-tabular text-base font-semibold tracking-[0.14em] text-white sm:text-lg">
             {card.maskedPanSim}
           </div>
-          <div className="mt-3 flex items-end justify-between gap-4">
-            <div className="min-w-0">
+          <div className="mt-3 flex items-end justify-between gap-3">
+            <div className="min-w-0 flex-1">
               <div className="text-[10px] tracking-wider text-slate-300 uppercase">Titulaire</div>
               <div className="truncate text-xs font-medium tracking-wide text-white">
                 {card.holderName}
               </div>
             </div>
             <div className="shrink-0 text-right">
-              <div className="text-[10px] tracking-wider text-slate-300 uppercase">Expire fin</div>
+              <div className="text-[10px] tracking-wider text-slate-300 uppercase">Expire</div>
               <div className="font-mono-tabular text-xs font-medium text-white">
                 {card.expirySim}
               </div>
+            </div>
+            <div className="shrink-0 text-right">
+              <div className="text-[10px] tracking-wider text-slate-300 uppercase">CVV</div>
+              <button
+                type="button"
+                onClick={() => setShowCvv((v) => !v)}
+                className="inline-flex items-center gap-1 font-mono-tabular text-xs font-medium text-white hover:text-slate-200"
+                title={showCvv ? 'Masquer le CVV' : 'Afficher le CVV'}
+              >
+                <span>{showCvv && card.cvvSim ? card.cvvSim : '•••'}</span>
+                {showCvv ? <EyeOff className="h-3 w-3 opacity-80" /> : <Eye className="h-3 w-3 opacity-80" />}
+              </button>
             </div>
           </div>
         </div>
@@ -103,3 +123,4 @@ export function BankCardVisual({ card, compact = false }: BankCardVisualProps) {
     </div>
   );
 }
+

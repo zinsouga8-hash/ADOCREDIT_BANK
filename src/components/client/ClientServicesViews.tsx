@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import { Bell, Check, Download, FileText, KeyRound, Mail, Search, Send, Shield } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Bell, Check, Download, FileText, KeyRound, Mail, Paperclip, Search, Send, Shield } from 'lucide-react';
 import {
+  CARD_TX_TYPE_LABELS,
   CURRENCY_LIST,
   CurrencyCode,
+  DEPOSIT_REQUEST_STATUS_LABELS,
   FINANCING_STATUS_LABELS,
   FIXED_LOAN_ANNUAL_RATE_PERCENT,
   SUPPORT_EMAIL,
@@ -18,37 +20,146 @@ import type {
   BankDocument,
   BankNotification,
   BankTransaction,
+  CardTransaction,
+  DepositRequest,
   FinancingRequest,
   SupportTicket,
 } from '../../types/api.ts';
 import { StatusText } from '../StatusText.tsx';
 import { SupportContactCard } from '../SupportContactCard.tsx';
 
+type UnifiedOperationItem =
+  | {
+      kind: 'transaction';
+      id: string;
+      reference: string;
+      createdAt: string;
+      typeLabel: string;
+      description: string;
+      status: string;
+      amountCents: number;
+      currency: CurrencyCode;
+      isCredit: boolean;
+      tx: BankTransaction;
+    }
+  | {
+      kind: 'deposit_request';
+      id: string;
+      reference: string;
+      createdAt: string;
+      typeLabel: string;
+      description: string;
+      status: string;
+      amountCents: number;
+      currency: CurrencyCode;
+      isCredit: boolean;
+      deposit: DepositRequest;
+    }
+  | {
+      kind: 'card_tx';
+      id: string;
+      reference: string;
+      createdAt: string;
+      typeLabel: string;
+      description: string;
+      status: string;
+      amountCents: number;
+      currency: CurrencyCode;
+      isCredit: boolean;
+      cardTx: CardTransaction;
+    };
+
 export function TransactionsHistoryView({
   transactions,
   accounts,
+  depositRequests = [],
+  cardTransactions = [],
   onResumeTransfer,
 }: {
   transactions: BankTransaction[];
   accounts: BankAccount[];
+  depositRequests?: DepositRequest[];
+  cardTransactions?: CardTransaction[];
   onResumeTransfer?: (tx: BankTransaction) => void;
 }) {
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [accountFilter, setAccountFilter] = useState('all');
+  const [kindFilter, setKindFilter] = useState<'all' | 'transaction' | 'deposit_request' | 'card_tx'>('all');
 
-  const accountIds = new Set(accounts.map((a) => a.id));
-  const filtered = transactions.filter((tx) => {
+  const accountIds = useMemo(() => new Set(accounts.map((a) => a.id)), [accounts]);
+
+  const unifiedItems = useMemo<UnifiedOperationItem[]>(() => {
+    const items: UnifiedOperationItem[] = [];
+
+    for (const tx of transactions) {
+      const isCredit = Boolean(tx.toAccountId && accountIds.has(tx.toAccountId) && !tx.fromAccountId);
+      items.push({
+        kind: 'transaction',
+        id: `tx-${tx.id}`,
+        reference: tx.reference,
+        createdAt: tx.createdAt,
+        typeLabel: TX_TYPE_LABELS[tx.operationType],
+        description: tx.description,
+        status: tx.status,
+        amountCents: tx.amountCents,
+        currency: tx.currency,
+        isCredit,
+        tx,
+      });
+    }
+
+    for (const dr of depositRequests) {
+      items.push({
+        kind: 'deposit_request',
+        id: `dep-${dr.id}`,
+        reference: dr.reference,
+        createdAt: dr.createdAt,
+        typeLabel: `Demande de dépôt (${dr.methodName})`,
+        description: dr.comment || DEPOSIT_REQUEST_STATUS_LABELS[dr.status],
+        status: dr.status,
+        amountCents: dr.amountCents,
+        currency: dr.currency,
+        isCredit: true,
+        deposit: dr,
+      });
+    }
+
+    for (const ct of cardTransactions) {
+      items.push({
+        kind: 'card_tx',
+        id: `ctx-${ct.id}`,
+        reference: ct.reference,
+        createdAt: ct.createdAt,
+        typeLabel: `Carte ${ct.cardMaskedPan || ''} · ${CARD_TX_TYPE_LABELS[ct.operationType]}`.trim(),
+        description: ct.reason ? `${ct.description} (${ct.reason})` : ct.description,
+        status: ct.status,
+        amountCents: ct.amountCents,
+        currency: ct.currency,
+        isCredit: ct.direction === 'credit',
+        cardTx: ct,
+      });
+    }
+
+    return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [transactions, depositRequests, cardTransactions, accountIds]);
+
+  const filtered = unifiedItems.filter((item) => {
+    const q = query.trim().toLowerCase();
     const matchesQuery =
-      !query ||
-      tx.reference.toLowerCase().includes(query.toLowerCase()) ||
-      tx.description.toLowerCase().includes(query.toLowerCase());
-    const matchesStatus = statusFilter === 'all' || tx.status === statusFilter;
+      !q ||
+      item.reference.toLowerCase().includes(q) ||
+      item.typeLabel.toLowerCase().includes(q) ||
+      item.description.toLowerCase().includes(q);
+    const matchesStatus = statusFilter === 'all' || item.status === statusFilter;
+    const matchesKind = kindFilter === 'all' || item.kind === kindFilter;
     const matchesAccount =
       accountFilter === 'all' ||
-      tx.fromAccountId === accountFilter ||
-      tx.toAccountId === accountFilter;
-    return matchesQuery && matchesStatus && matchesAccount;
+      (item.kind === 'transaction' &&
+        (item.tx.fromAccountId === accountFilter || item.tx.toAccountId === accountFilter)) ||
+      (item.kind === 'deposit_request' && item.deposit.accountId === accountFilter) ||
+      (item.kind === 'card_tx' && item.cardTx.accountId === accountFilter);
+    return matchesQuery && matchesStatus && matchesKind && matchesAccount;
   });
 
   return (
@@ -56,10 +167,10 @@ export function TransactionsHistoryView({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="font-display text-2xl font-bold text-[#0B1F3A] dark:text-white">
-            Historique des transactions
+            Historique unifié des opérations ({filtered.length})
           </h2>
           <p className="text-sm text-[#64748B] dark:text-slate-400">
-            Consultez et téléchargez les justificatifs PDF de vos opérations bancaires.
+            Consultez vos virements, demandes de dépôt, mouvements de cartes et téléchargez vos justificatifs PDF.
           </p>
         </div>
         <button
@@ -74,17 +185,27 @@ export function TransactionsHistoryView({
         </button>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="relative">
           <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-[#64748B]" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Rechercher par référence ou libellé..."
+            placeholder="Référence, libellé ou motif..."
             className="w-full rounded-lg border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
           />
         </div>
+        <select
+          value={kindFilter}
+          onChange={(e) => setKindFilter(e.target.value as typeof kindFilter)}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#0B1F3A]"
+        >
+          <option value="all">Toutes les catégories</option>
+          <option value="transaction">Virements & compte</option>
+          <option value="deposit_request">Demandes de dépôt</option>
+          <option value="card_tx">Mouvements de cartes</option>
+        </select>
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
@@ -96,6 +217,9 @@ export function TransactionsHistoryView({
               {v}
             </option>
           ))}
+          <option value="pending_validation">En attente de validation</option>
+          <option value="info_requested">Informations demandées</option>
+          <option value="approved">Validé</option>
         </select>
         <select
           value={accountFilter}
@@ -114,65 +238,77 @@ export function TransactionsHistoryView({
       <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0B1F3A]/40">
         {filtered.length === 0 ? (
           <div className="p-8 text-center text-sm text-[#64748B]">
-            Aucune transaction ne correspond à vos critères.
+            Aucune opération ne correspond à vos critères.
           </div>
         ) : (
           <>
             {/* Mobile cards */}
             <div className="divide-y divide-slate-100 md:hidden dark:divide-slate-800">
-              {filtered.map((tx) => {
-                const isCredit = Boolean(tx.toAccountId && accountIds.has(tx.toAccountId) && !tx.fromAccountId);
+              {filtered.map((item) => {
+                const tx = item.kind === 'transaction' ? item.tx : null;
+                const dr = item.kind === 'deposit_request' ? item.deposit : null;
                 const canResume =
-                  Boolean(onResumeTransfer) &&
-                  (tx.operationType === 'internal_transfer' ||
-                    tx.operationType === 'beneficiary_transfer' ||
-                    tx.operationType === 'international_transfer') &&
-                  (tx.status === 'pending' || tx.status === 'processing') &&
-                  tx.verificationState &&
-                  tx.verificationState.step !== 'completed';
+                  Boolean(tx && onResumeTransfer) &&
+                  (tx!.operationType === 'internal_transfer' ||
+                    tx!.operationType === 'beneficiary_transfer' ||
+                    tx!.operationType === 'international_transfer') &&
+                  (tx!.status === 'pending' || tx!.status === 'processing') &&
+                  tx!.verificationState &&
+                  tx!.verificationState.step !== 'completed';
                 return (
-                  <div key={tx.id} className="space-y-2 p-4 text-xs">
+                  <div key={item.id} className="space-y-2 p-4 text-xs">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="font-mono-tabular font-semibold text-[#0B1F3A] dark:text-slate-200">
-                          {tx.reference}
+                          {item.reference}
                         </div>
                         <div className="text-[11px] text-[#64748B]">
-                          {new Date(tx.createdAt).toLocaleString('fr-FR')}
+                          {new Date(item.createdAt).toLocaleString('fr-FR')}
                         </div>
                       </div>
                       <div className="shrink-0 text-right">
-                        <div className="font-mono-tabular text-sm font-bold text-[#0B1F3A] dark:text-white">
-                          {isCredit ? '+' : ''}
-                          {formatMoney(tx.amountCents, tx.currency)}
+                        <div
+                          className={`font-mono-tabular text-sm font-bold ${
+                            item.isCredit
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-[#0B1F3A] dark:text-white'
+                          }`}
+                        >
+                          {item.isCredit ? '+' : '-'}
+                          {formatMoney(item.amountCents, item.currency)}
                         </div>
-                        <StatusText status={tx.status} />
+                        <StatusText status={item.status} />
                       </div>
                     </div>
                     <div>
                       <div className="font-medium text-[#0B1F3A] dark:text-white">
-                        {TX_TYPE_LABELS[tx.operationType]}
+                        {item.typeLabel}
                       </div>
-                      <div className="text-[#64748B]">{tx.description}</div>
-                      {tx.beneficiaryFullName && (
+                      <div className="text-[#64748B]">{item.description}</div>
+                      {tx?.beneficiaryFullName && (
                         <div className="mt-0.5 text-[11px] text-[#64748B]">
                           Bénéficiaire : {tx.beneficiaryFullName}
                           {tx.bankName ? ` · ${tx.bankName}` : ''}
                         </div>
                       )}
-                      {tx.iban && (
+                      {tx?.iban && (
                         <div className="break-all font-mono-tabular text-[11px] text-[#64748B]">
                           IBAN {tx.iban}
                         </div>
                       )}
+                      {dr?.adminComment && (
+                        <div className="mt-1 rounded bg-[#F4F6F9] px-2.5 py-1.5 text-[11px] text-[#0B1F3A] dark:bg-[#142D4E] dark:text-slate-200">
+                          Admin : {dr.adminComment}
+                        </div>
+                      )}
                     </div>
-                    {tx.verificationState && tx.status !== 'completed' && (
+                    {tx?.verificationState && tx.status !== 'completed' && (
                       <div className="font-mono-tabular text-[11px] font-semibold">
                         Progression : {tx.verificationState.progressPercent} %
                       </div>
                     )}
                     <div className="flex flex-wrap gap-2 pt-1">
-                      {canResume && (
+                      {canResume && tx && (
                         <button
                           type="button"
                           onClick={() => onResumeTransfer?.(tx)}
@@ -182,19 +318,36 @@ export function TransactionsHistoryView({
                           <span>Poursuivre</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          downloadAuthenticatedFile(
-                            `/api/client/documents/receipt/${tx.id}/pdf`,
-                            `Justificatif-${tx.reference}.pdf`
-                          )
-                        }
-                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-3 py-1.5 text-xs font-medium text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-700 dark:text-slate-200"
-                      >
-                        <FileText className="h-3.5 w-3.5" />
-                        <span>PDF</span>
-                      </button>
+                      {tx && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadAuthenticatedFile(
+                              `/api/client/documents/receipt/${tx.id}/pdf`,
+                              `Justificatif-${tx.reference}.pdf`
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-slate-300 px-3 py-1.5 text-xs font-medium text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-700 dark:text-slate-200"
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                          <span>PDF</span>
+                        </button>
+                      )}
+                      {dr?.hasProof && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadAuthenticatedFile(
+                              `/api/client/deposit-requests/${dr.id}/proof`,
+                              dr.proofFileName || `Justificatif-${dr.reference}`
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-slate-300 px-3 py-1.5 text-xs font-medium text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-700 dark:text-slate-200"
+                        >
+                          <Paperclip className="h-3.5 w-3.5" />
+                          <span>Preuve</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -215,30 +368,31 @@ export function TransactionsHistoryView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {filtered.map((tx) => {
-                    const isCredit = Boolean(tx.toAccountId && accountIds.has(tx.toAccountId) && !tx.fromAccountId);
+                  {filtered.map((item) => {
+                    const tx = item.kind === 'transaction' ? item.tx : null;
+                    const dr = item.kind === 'deposit_request' ? item.deposit : null;
                     const canResume =
-                      Boolean(onResumeTransfer) &&
-                      (tx.operationType === 'internal_transfer' ||
-                        tx.operationType === 'beneficiary_transfer' ||
-                        tx.operationType === 'international_transfer') &&
-                      (tx.status === 'pending' || tx.status === 'processing') &&
-                      tx.verificationState &&
-                      tx.verificationState.step !== 'completed';
+                      Boolean(tx && onResumeTransfer) &&
+                      (tx!.operationType === 'internal_transfer' ||
+                        tx!.operationType === 'beneficiary_transfer' ||
+                        tx!.operationType === 'international_transfer') &&
+                      (tx!.status === 'pending' || tx!.status === 'processing') &&
+                      tx!.verificationState &&
+                      tx!.verificationState.step !== 'completed';
                     return (
-                      <tr key={tx.id} className="hover:bg-[#F4F6F9]/50 dark:hover:bg-[#142D4E]/30">
+                      <tr key={item.id} className="hover:bg-[#F4F6F9]/50 dark:hover:bg-[#142D4E]/30">
                         <td className="px-4 py-3 font-mono-tabular text-xs font-medium text-[#0B1F3A] dark:text-slate-200">
-                          {tx.reference}
+                          {item.reference}
                         </td>
                         <td className="px-4 py-3 font-mono-tabular text-xs text-[#64748B]">
-                          {new Date(tx.createdAt).toLocaleString('fr-FR')}
+                          {new Date(item.createdAt).toLocaleString('fr-FR')}
                         </td>
                         <td className="px-4 py-3">
                           <div className="font-medium text-[#0B1F3A] dark:text-white">
-                            {TX_TYPE_LABELS[tx.operationType]}
+                            {item.typeLabel}
                           </div>
-                          <div className="text-xs text-[#64748B]">{tx.description}</div>
-                          {(tx.beneficiaryFullName || tx.bankName || tx.iban || tx.bicSwift) && (
+                          <div className="text-xs text-[#64748B]">{item.description}</div>
+                          {tx && (tx.beneficiaryFullName || tx.bankName || tx.iban || tx.bicSwift) && (
                             <div className="mt-1 space-y-0.5 text-[11px] text-[#64748B] dark:text-slate-300">
                               {tx.beneficiaryFullName && (
                                 <div>
@@ -257,27 +411,38 @@ export function TransactionsHistoryView({
                               {tx.optionalReference && <div>Réf. client : {tx.optionalReference}</div>}
                             </div>
                           )}
+                          {dr?.adminComment && (
+                            <div className="mt-1 text-[11px] font-medium text-[#0B1F3A] dark:text-slate-200">
+                              Commentaire admin : {dr.adminComment}
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-3">
-                          <StatusText status={tx.status} />
-                          {tx.verificationState && tx.status !== 'completed' && (
+                          <StatusText status={item.status} />
+                          {tx?.verificationState && tx.status !== 'completed' && (
                             <div className="mt-0.5 font-mono-tabular text-[11px] font-semibold text-[#0B1F3A] dark:text-slate-200">
                               Progression : {tx.verificationState.progressPercent} %
                             </div>
                           )}
-                          {tx.pendingReason && (
+                          {tx?.pendingReason && (
                             <div className="mt-0.5 text-[11px] font-medium text-[#64748B] dark:text-slate-300">
                               {tx.pendingReason}
                             </div>
                           )}
                         </td>
-                        <td className="px-4 py-3 text-right font-mono-tabular font-semibold text-[#0B1F3A] dark:text-white">
-                          {isCredit ? '+' : ''}
-                          {formatMoney(tx.amountCents, tx.currency)}
+                        <td
+                          className={`px-4 py-3 text-right font-mono-tabular font-semibold ${
+                            item.isCredit
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-[#0B1F3A] dark:text-white'
+                          }`}
+                        >
+                          {item.isCredit ? '+' : '-'}
+                          {formatMoney(item.amountCents, item.currency)}
                         </td>
                         <td className="px-4 py-3 text-right">
                           <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                            {canResume && (
+                            {canResume && tx && (
                               <button
                                 type="button"
                                 onClick={() => onResumeTransfer?.(tx)}
@@ -287,19 +452,36 @@ export function TransactionsHistoryView({
                                 <span>Poursuivre</span>
                               </button>
                             )}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                downloadAuthenticatedFile(
-                                  `/api/client/documents/receipt/${tx.id}/pdf`,
-                                  `Justificatif-${tx.reference}.pdf`
-                                )
-                              }
-                              className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-700 dark:text-slate-200"
-                            >
-                              <FileText className="h-3.5 w-3.5" />
-                              <span>PDF</span>
-                            </button>
+                            {tx && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  downloadAuthenticatedFile(
+                                    `/api/client/documents/receipt/${tx.id}/pdf`,
+                                    `Justificatif-${tx.reference}.pdf`
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-700 dark:text-slate-200"
+                              >
+                                <FileText className="h-3.5 w-3.5" />
+                                <span>PDF</span>
+                              </button>
+                            )}
+                            {dr?.hasProof && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  downloadAuthenticatedFile(
+                                    `/api/client/deposit-requests/${dr.id}/proof`,
+                                    dr.proofFileName || `Justificatif-${dr.reference}`
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-[#0B1F3A] hover:bg-[#F4F6F9] dark:border-slate-700 dark:text-slate-200"
+                              >
+                                <Paperclip className="h-3.5 w-3.5" />
+                                <span>Preuve</span>
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>

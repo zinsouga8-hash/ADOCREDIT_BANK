@@ -5,6 +5,8 @@ import {
   CARD_TYPE_LABELS,
   CurrencyCode,
   INACTIVE_ACCOUNT_IMPOSSIBLE_MESSAGE,
+  KYC_ALLOWED_MIME_TYPES,
+  KYC_MAX_FILE_BYTES,
   SUPPORT_EMAIL,
   SUPPORT_WHATSAPP_DISPLAY,
   SUPPORT_WHATSAPP_RAW,
@@ -38,6 +40,7 @@ import {
   generateNumericOtp,
   generateRef,
   generateSimAccountNumber,
+  generateSimCvv,
   generateSimExpiry,
   generateSimMaskedPan,
   hashToken,
@@ -80,24 +83,98 @@ function sanitizeClientTransaction(tx: DbTransaction) {
 }
 
 // -----------------------------------------------------------------------------
+// LIVE SYNC STREAM (SSE)
+// -----------------------------------------------------------------------------
+router.get('/events', (req: AuthRequest, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  res.write(`data: ${JSON.stringify({ type: 'connected', at: new Date().toISOString() })}\n\n`);
+
+  const userId = req.user!.id;
+  const unsub = bankStore.subscribeBankEvents((ev) => {
+    if (!ev.userId || ev.userId === userId) {
+      res.write(`data: ${JSON.stringify(ev)}\n\n`);
+    }
+  });
+  const keepAlive = setInterval(() => {
+    res.write(': ping\n\n');
+  }, 25000);
+
+  req.on('close', () => {
+    clearInterval(keepAlive);
+    unsub();
+  });
+});
+
+// -----------------------------------------------------------------------------
 // OVERVIEW
 // -----------------------------------------------------------------------------
 router.get('/overview', async (req: AuthRequest, res) => {
   try {
     const userId = req.user!.id;
-    const [accounts, cards, transactions, notifications, financing, beneficiaries] =
-      await Promise.all([
-        bankStore.listUserAccounts(userId),
-        bankStore.listUserCards(userId),
-        bankStore.listUserTransactions(userId),
-        bankStore.listUserNotifications(userId),
-        bankStore.listUserFinancing(userId),
-        bankStore.listUserBeneficiaries(userId),
-      ]);
+    const [
+      accounts,
+      cards,
+      transactions,
+      notifications,
+      financing,
+      beneficiaries,
+      cardTransactions,
+      depositMethods,
+      depositRequests,
+      deliveryRequests,
+    ] = await Promise.all([
+      bankStore.listUserAccounts(userId),
+      bankStore.listUserCards(userId),
+      bankStore.listUserTransactions(userId),
+      bankStore.listUserNotifications(userId),
+      bankStore.listUserFinancing(userId),
+      bankStore.listUserBeneficiaries(userId),
+      bankStore.listUserCardTransactions(userId),
+      bankStore.listDepositMethods(true),
+      bankStore.listDepositRequests({ userId }),
+      bankStore.listUserDeliveryRequests(userId),
+    ]);
+
+    const accMap = new Map(accounts.map((a) => [a.id, a]));
+    const cardMap = new Map(cards.map((c) => [c.id, c]));
+    const delivMap = new Map(deliveryRequests.map((d) => [d.cardId, d]));
+
+    const enrichedCards = cards.map((c) => {
+      const acc = accMap.get(c.accountId);
+      const deliv = delivMap.get(c.id) || null;
+      return {
+        ...c,
+        accountNumber: acc?.accountNumber,
+        ibanSim: acc?.ibanSim,
+        accountCurrency: acc?.currency,
+        deliveryRequest: deliv,
+      };
+    });
+
+    const enrichedCardTx = cardTransactions.map((ct) => ({
+      ...ct,
+      cardMaskedPan: cardMap.get(ct.cardId)?.maskedPanSim || '',
+    }));
+
+    const enrichedDepositRequests = depositRequests.map(({ proofBase64Data: _raw, ...dr }) => {
+      const acc = accMap.get(dr.accountId);
+      return {
+        ...dr,
+        hasProof: Boolean(dr.proofFileName),
+        accountNumber: acc?.accountNumber,
+        ibanSim: acc?.ibanSim,
+      };
+    });
 
     res.json({
       accounts: accounts.map(sanitizeClientAccount),
-      cards,
+      cards: enrichedCards,
+      cardTransactions: enrichedCardTx,
+      depositMethods,
+      depositRequests: enrichedDepositRequests,
       transactions: transactions.map(sanitizeClientTransaction),
       notifications,
       financing,
@@ -178,23 +255,64 @@ router.get('/transactions', async (req: AuthRequest, res) => {
   res.json({ transactions: transactions.map(sanitizeClientTransaction) });
 });
 
-const depositSchema = z.object({
-  accountId: z.string().uuid(),
-  amount: z.number().positive().max(10_000_000),
-  description: z.string().trim().min(2).max(200),
+router.post('/transactions/deposit', async (_req: AuthRequest, res) => {
+  return res.status(400).json({
+    error:
+      'Les dépôts directs automatiques sont désactivés. Veuillez sélectionner un moyen de dépôt actif et soumettre une demande de dépôt pour validation administrative.',
+  });
 });
 
-router.post('/transactions/deposit', async (req: AuthRequest, res) => {
+// -----------------------------------------------------------------------------
+// DEPOSIT METHODS & CLIENT DEPOSIT REQUESTS (VALIDATION ADMIN REQUISE)
+// -----------------------------------------------------------------------------
+router.get('/deposit-methods', async (_req: AuthRequest, res) => {
+  const methods = await bankStore.listDepositMethods(true);
+  res.json({ methods });
+});
+
+router.get('/deposit-requests', async (req: AuthRequest, res) => {
+  const userId = req.user!.id;
+  const [requests, accounts] = await Promise.all([
+    bankStore.listDepositRequests({ userId }),
+    bankStore.listUserAccounts(userId),
+  ]);
+  const accMap = new Map(accounts.map((a) => [a.id, a]));
+  res.json({
+    depositRequests: requests.map(({ proofBase64Data: _raw, ...r }) => ({
+      ...r,
+      hasProof: Boolean(r.proofFileName),
+      accountNumber: accMap.get(r.accountId)?.accountNumber,
+      ibanSim: accMap.get(r.accountId)?.ibanSim,
+    })),
+  });
+});
+
+const createDepositRequestSchema = z.object({
+  accountId: z.string().uuid(),
+  methodId: z.string().uuid(),
+  amount: z.number().positive('Le montant doit être strictement supérieur à 0.').max(10_000_000),
+  comment: z.string().trim().max(500).optional().default(''),
+  proof: z
+    .object({
+      fileName: z.string().trim().min(1).max(200),
+      mimeType: z.string().trim().min(3).max(100),
+      base64Data: z.string().min(4).max(7_000_000),
+    })
+    .nullable()
+    .optional(),
+});
+
+router.post('/deposit-requests', async (req: AuthRequest, res) => {
   try {
-    const parsed = depositSchema.safeParse(req.body);
+    const parsed = createDepositRequestSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Montant ou compte invalide.' });
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Données de dépôt invalides.' });
     }
-    const { accountId, amount, description } = parsed.data;
+    const { accountId, methodId, amount, comment, proof } = parsed.data;
     const user = req.user!;
     const account = await bankStore.getAccountById(accountId);
     if (!account || account.userId !== user.id) {
-      return res.status(404).json({ error: 'Compte introuvable.' });
+      return res.status(404).json({ error: 'Compte destinataire introuvable.' });
     }
     if (!isAccountOperational(user, account)) {
       return res.status(403).json({
@@ -203,42 +321,116 @@ router.post('/transactions/deposit', async (req: AuthRequest, res) => {
       });
     }
 
+    const method = await bankStore.getDepositMethodById(methodId);
+    if (!method || method.status !== 'active') {
+      return res.status(400).json({ error: 'Ce moyen de dépôt est introuvable ou n’est plus actif.' });
+    }
+
+    let proofFileName: string | null = null;
+    let proofMimeType: string | null = null;
+    let proofSizeBytes = 0;
+    let proofBase64Data: string | null = null;
+
+    if (proof) {
+      if (!KYC_ALLOWED_MIME_TYPES.includes(proof.mimeType as any)) {
+        return res.status(400).json({
+          error: 'Format de justificatif non autorisé (formats acceptés : JPEG, PNG, WEBP, PDF).',
+        });
+      }
+      const cleanBase64 = proof.base64Data.includes(',')
+        ? proof.base64Data.split(',')[1]
+        : proof.base64Data;
+      const buf = Buffer.from(cleanBase64, 'base64');
+      if (!buf.length || buf.length > KYC_MAX_FILE_BYTES) {
+        return res.status(400).json({
+          error: 'Le fichier justificatif dépasse la taille maximale autorisée de 4 Mo.',
+        });
+      }
+      proofFileName = proof.fileName;
+      proofMimeType = proof.mimeType;
+      proofSizeBytes = buf.length;
+      proofBase64Data = cleanBase64;
+    }
+
     const amountCents = Math.round(amount * 100);
-    const tx = await bankStore.executeAtomicTransaction({
-      reference: generateRef('DEP'),
+    const depositRequest = await bankStore.createDepositRequest({
       userId: user.id,
-      toAccountId: account.id,
-      operationType: 'deposit',
+      accountId: account.id,
+      methodId: method.id,
       amountCents,
       currency: account.currency,
-      description,
+      comment,
+      proofFileName,
+      proofMimeType,
+      proofSizeBytes,
+      proofBase64Data,
     });
 
     await bankStore.createNotification({
       userId: user.id,
       category: 'transaction',
-      title: tx.status === 'pending' ? 'Dépôt en attente' : 'Dépôt crédité',
-      message: `${formatMoney(amountCents, account.currency)} sur ${account.label} (${tx.reference}).`,
+      title: `Demande de dépôt enregistrée (${depositRequest.reference})`,
+      message: `Montant déclaré : ${formatMoney(amountCents, account.currency)} via ${method.name}. Statut : En attente de validation administrative.`,
       emailSent: false,
     });
+
+    const superAdmin = await bankStore.getSingleSuperAdmin();
+    if (superAdmin) {
+      await bankStore.createNotification({
+        userId: superAdmin.id,
+        category: 'admin',
+        title: `Nouvelle demande de dépôt (${depositRequest.reference})`,
+        message: `${user.firstName} ${user.lastName} (${user.email}) — ${formatMoney(amountCents, account.currency)} via ${method.name}.`,
+        emailSent: false,
+      });
+    }
 
     const meta = getClientMeta(req);
     await bankStore.recordAuditLog({
       actorUserId: user.id,
       actorEmail: user.email,
-      action: 'transaction.deposit',
-      operationType: 'transaction',
+      action: 'deposit_request.create',
+      operationType: 'deposit',
       outcome: 'success',
       ipAddress: meta.ipAddress,
       userAgent: meta.userAgent,
-      detailsJson: { txId: tx.id, reference: tx.reference, amountCents, currency: account.currency },
+      detailsJson: {
+        depositRequestId: depositRequest.id,
+        reference: depositRequest.reference,
+        methodId: method.id,
+        amountCents,
+        currency: account.currency,
+      },
     });
 
-    res.status(201).json({ transaction: sanitizeClientTransaction(tx) });
+    bankStore.emitBankEvent('deposit_requests_updated', user.id);
+
+    res.status(201).json({
+      depositRequest: {
+        ...depositRequest,
+        hasProof: Boolean(depositRequest.proofFileName),
+        accountNumber: account.accountNumber,
+        ibanSim: account.ibanSim,
+      },
+    });
   } catch (err: any) {
-    console.error('[DEPOSIT-ERROR]', err);
-    res.status(400).json({ error: 'Impossible d’effectuer le dépôt.' });
+    console.error('[CREATE-DEPOSIT-REQUEST-ERROR]', err);
+    res.status(400).json({ error: err?.message || 'Impossible d’enregistrer la demande de dépôt.' });
   }
+});
+
+router.get('/deposit-requests/:id/proof', async (req: AuthRequest, res) => {
+  const dr = await bankStore.getDepositRequestById(req.params.id, true);
+  if (!dr || dr.userId !== req.user!.id) {
+    return res.status(404).json({ error: 'Demande de dépôt introuvable.' });
+  }
+  if (!dr.proofBase64Data || !dr.proofFileName) {
+    return res.status(404).json({ error: 'Aucun justificatif joint à cette demande.' });
+  }
+  const buf = Buffer.from(dr.proofBase64Data, 'base64');
+  res.setHeader('Content-Type', dr.proofMimeType || 'application/octet-stream');
+  res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(dr.proofFileName)}"`);
+  res.send(buf);
 });
 
 router.post('/transactions/transfer/request-otp', transferOtpLimiter, async (req: AuthRequest, res) => {
@@ -791,11 +983,26 @@ router.post('/transactions/merchant-payment', async (req: AuthRequest, res) => {
 });
 
 // -----------------------------------------------------------------------------
-// CARDS (VIRTUAL, DEBIT, PREPAID, PREMIUM)
+// CARDS (VIRTUAL, DEBIT, PREPAID, PREMIUM), TOP-UPS & DELIVERY TRACKING
 // -----------------------------------------------------------------------------
 router.get('/cards', async (req: AuthRequest, res) => {
-  const cards = await bankStore.listUserCards(req.user!.id);
-  res.json({ cards });
+  const userId = req.user!.id;
+  const [cards, accounts, deliveries] = await Promise.all([
+    bankStore.listUserCards(userId),
+    bankStore.listUserAccounts(userId),
+    bankStore.listUserDeliveryRequests(userId),
+  ]);
+  const accMap = new Map(accounts.map((a) => [a.id, a]));
+  const delivMap = new Map(deliveries.map((d) => [d.cardId, d]));
+  res.json({
+    cards: cards.map((c) => ({
+      ...c,
+      accountNumber: accMap.get(c.accountId)?.accountNumber,
+      ibanSim: accMap.get(c.accountId)?.ibanSim,
+      accountCurrency: accMap.get(c.accountId)?.currency,
+      deliveryRequest: delivMap.get(c.id) || null,
+    })),
+  });
 });
 
 const requestCardSchema = z.object({
@@ -819,7 +1026,6 @@ router.post('/cards', async (req: AuthRequest, res) => {
       return res.status(400).json({ error: 'Ce compte ne permet pas la demande de carte.' });
     }
 
-    // Only operational accounts can auto-provision virtual/prepaid cards; inactive/pending accounts always wait for admin approval
     const operational = isAccountOperational(user, account);
     const initialStatus =
       operational && (cardType === 'virtual' || cardType === 'prepaid') ? 'active' : 'pending';
@@ -836,10 +1042,20 @@ router.post('/cards', async (req: AuthRequest, res) => {
       tierLabel: CARD_TYPE_LABELS[cardType],
       holderName: `${user.firstName} ${user.lastName}`.toUpperCase(),
       expirySim: generateSimExpiry(),
+      cvvSim: generateSimCvv(),
+      balanceCents: 0,
       dailyLimitCents,
       monthlyLimitCents,
       status: initialStatus,
       replacedFromCardId: null,
+    });
+
+    const delivery = await bankStore.ensureDeliveryRequestForCard({
+      cardId: card.id,
+      userId: user.id,
+      recipientName: `${user.firstName} ${user.lastName}`,
+      shippingAddress: `${user.address}, ${user.country}`,
+      initialStep: initialStatus === 'active' ? 2 : 1,
     });
 
     const mailRes = await sendInstitutionalNotification({
@@ -888,11 +1104,151 @@ router.post('/cards', async (req: AuthRequest, res) => {
       detailsJson: { cardId: card.id, cardType, status: initialStatus },
     });
 
-    res.status(201).json({ card });
+    bankStore.emitBankEvent('cards_updated', user.id);
+
+    res.status(201).json({
+      card: {
+        ...card,
+        accountNumber: account.accountNumber,
+        ibanSim: account.ibanSim,
+        accountCurrency: account.currency,
+        deliveryRequest: { ...delivery.request, steps: delivery.steps },
+      },
+    });
   } catch (err) {
     console.error('[CREATE-CARD-ERROR]', err);
     res.status(500).json({ error: 'Erreur lors de la demande de carte.' });
   }
+});
+
+const cardTopupSchema = z.object({
+  accountId: z.string().uuid(),
+  amount: z.number().positive('Le montant de rechargement doit être positif.').max(10_000_000),
+  currency: z.enum(['EUR', 'USD', 'GBP', 'CHF', 'MUR']).optional(),
+  pin: z.string().trim().regex(/^\d{6}$/, 'Veuillez saisir votre code PIN de sécurité à 6 chiffres.'),
+  idempotencyKey: z.string().trim().min(6).max(100),
+});
+
+router.post('/cards/:id/topup', async (req: AuthRequest, res) => {
+  try {
+    const parsed = cardTopupSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Paramètres de rechargement invalides.' });
+    }
+    const { accountId, amount, currency, pin, idempotencyKey } = parsed.data;
+    const user = req.user!;
+
+    if (!user.pinHash) {
+      return res.status(403).json({
+        error: 'Aucun code PIN à 6 chiffres configuré sur votre profil. Veuillez définir votre PIN dans Profil & paramètres.',
+      });
+    }
+    const pinValid = await verifyPassword(pin, user.pinHash);
+    if (!pinValid) {
+      return res.status(401).json({ error: 'Code PIN à 6 chiffres incorrect.' });
+    }
+
+    const account = await bankStore.getAccountById(accountId);
+    if (!account || account.userId !== user.id) {
+      return res.status(404).json({ error: 'Compte source introuvable.' });
+    }
+    if (!isAccountOperational(user, account)) {
+      return res.status(403).json({
+        error: INACTIVE_ACCOUNT_IMPOSSIBLE_MESSAGE,
+        accountInactive: true,
+      });
+    }
+
+    const amountCents = Math.round(amount * 100);
+    const result = await bankStore.topupCardFromAccount({
+      userId: user.id,
+      cardId: req.params.id,
+      accountId: account.id,
+      amountCents,
+      currency: (currency || account.currency) as CurrencyCode,
+      idempotencyKey,
+    });
+
+    if (!result.alreadyProcessed) {
+      await bankStore.createNotification({
+        userId: user.id,
+        category: 'card',
+        title: 'Rechargement de carte effectué',
+        message: `${formatMoney(result.cardTx.amountCents, result.cardTx.currency)} crédités sur la carte ${result.card.maskedPanSim} depuis ${account.label}.`,
+        emailSent: false,
+      });
+
+      const meta = getClientMeta(req);
+      await bankStore.recordAuditLog({
+        actorUserId: user.id,
+        actorEmail: user.email,
+        action: 'card.topup_from_account',
+        operationType: 'card',
+        outcome: 'success',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        detailsJson: {
+          cardId: result.card.id,
+          accountId: account.id,
+          amountCents: result.cardTx.amountCents,
+          currency: result.cardTx.currency,
+          reference: result.cardTx.reference,
+        },
+      });
+
+      bankStore.emitBankEvent('card_balance_updated', user.id);
+      bankStore.emitBankEvent('accounts_updated', user.id);
+      bankStore.emitBankEvent('transactions_updated', user.id);
+    }
+
+    res.status(result.alreadyProcessed ? 200 : 201).json({
+      card: result.card,
+      account: sanitizeClientAccount(result.account),
+      cardTx: result.cardTx,
+      transaction: sanitizeClientTransaction(result.transaction),
+      alreadyProcessed: result.alreadyProcessed,
+    });
+  } catch (err: any) {
+    const code = String(err?.message || '');
+    if (code === 'INSUFFICIENT_FUNDS') {
+      return res.status(400).json({ error: 'Solde disponible insuffisant sur le compte sélectionné.' });
+    }
+    if (code === 'CARD_NOT_ACTIVE') {
+      return res.status(400).json({ error: 'La carte doit être active pour être rechargée.' });
+    }
+    if (code === 'CARD_NOT_FOUND') {
+      return res.status(404).json({ error: 'Carte introuvable.' });
+    }
+    if (code === 'SOURCE_ACCOUNT_UNAVAILABLE') {
+      return res.status(403).json({ error: INACTIVE_ACCOUNT_IMPOSSIBLE_MESSAGE, accountInactive: true });
+    }
+    console.error('[CARD-TOPUP-ERROR]', err);
+    res.status(400).json({ error: 'Impossible d’effectuer le rechargement de la carte.' });
+  }
+});
+
+router.get('/cards/:id/transactions', async (req: AuthRequest, res) => {
+  const card = await bankStore.getCardById(req.params.id);
+  if (!card || card.userId !== req.user!.id) {
+    return res.status(404).json({ error: 'Carte introuvable.' });
+  }
+  const cardTransactions = await bankStore.listCardTransactionsByCard(card.id);
+  res.json({ cardTransactions });
+});
+
+router.get('/cards/:id/delivery', async (req: AuthRequest, res) => {
+  const card = await bankStore.getCardById(req.params.id);
+  if (!card || card.userId !== req.user!.id) {
+    return res.status(404).json({ error: 'Carte introuvable.' });
+  }
+  const deliv = await bankStore.ensureDeliveryRequestForCard({
+    cardId: card.id,
+    userId: card.userId,
+    recipientName: card.holderName,
+    shippingAddress: `${req.user!.address}, ${req.user!.country}`,
+    initialStep: card.status === 'active' ? 2 : 1,
+  });
+  res.json({ deliveryRequest: { ...deliv.request, steps: deliv.steps } });
 });
 
 router.post('/cards/:id/toggle-block', async (req: AuthRequest, res) => {
@@ -914,6 +1270,7 @@ router.post('/cards/:id/toggle-block', async (req: AuthRequest, res) => {
     emailSent: false,
   });
 
+  bankStore.emitBankEvent('cards_updated', req.user!.id);
   res.json({ card: updated });
 });
 
@@ -927,6 +1284,7 @@ router.post('/cards/:id/toggle-active', async (req: AuthRequest, res) => {
   }
   const nextStatus = card.status === 'active' ? 'deactivated' : 'active';
   const updated = await bankStore.updateCard(card.id, { status: nextStatus });
+  bankStore.emitBankEvent('cards_updated', req.user!.id);
   res.json({ card: updated });
 });
 
@@ -949,10 +1307,20 @@ router.post('/cards/:id/replace', async (req: AuthRequest, res) => {
     tierLabel: card.tierLabel,
     holderName: card.holderName,
     expirySim: generateSimExpiry(),
+    cvvSim: generateSimCvv(),
+    balanceCents: card.balanceCents || 0,
     dailyLimitCents: card.dailyLimitCents,
     monthlyLimitCents: card.monthlyLimitCents,
     status: card.cardType === 'virtual' || card.cardType === 'prepaid' ? 'active' : 'pending',
     replacedFromCardId: card.id,
+  });
+
+  await bankStore.ensureDeliveryRequestForCard({
+    cardId: replacement.id,
+    userId: req.user!.id,
+    recipientName: replacement.holderName,
+    shippingAddress: `${req.user!.address}, ${req.user!.country}`,
+    initialStep: replacement.status === 'active' ? 2 : 1,
   });
 
   await bankStore.createNotification({
@@ -963,6 +1331,7 @@ router.post('/cards/:id/replace', async (req: AuthRequest, res) => {
     emailSent: false,
   });
 
+  bankStore.emitBankEvent('cards_updated', req.user!.id);
   res.status(201).json({ card: replacement });
 });
 

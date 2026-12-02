@@ -31,13 +31,16 @@ import {
   formatMoney,
 } from '../shared/banking.ts';
 import { useAuth } from '../context/AuthContext.tsx';
-import { apiRequest } from '../services/apiClient.ts';
+import { apiRequest, resolveApiUrl } from '../services/apiClient.ts';
 import type {
   BankAccount,
   BankCard,
   BankNotification,
   BankTransaction,
   Beneficiary,
+  CardTransaction,
+  DepositMethod,
+  DepositRequest,
   FinancingRequest,
 } from '../types/api.ts';
 import { BalanceChart, ChartPoint } from '../components/BalanceChart.tsx';
@@ -107,7 +110,11 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
   const [notifications, setNotifications] = useState<BankNotification[]>([]);
   const [financing, setFinancing] = useState<FinancingRequest[]>([]);
   const [beneficiaries, setBeneficiaries] = useState<Beneficiary[]>([]);
+  const [cardTransactions, setCardTransactions] = useState<CardTransaction[]>([]);
+  const [depositMethods, setDepositMethods] = useState<DepositMethod[]>([]);
+  const [depositRequests, setDepositRequests] = useState<DepositRequest[]>([]);
   const [preselectedBeneficiary, setPreselectedBeneficiary] = useState<string | undefined>();
+  const [preselectedDepositMethodId, setPreselectedDepositMethodId] = useState<string | undefined>();
   const [resumeTransferTx, setResumeTransferTx] = useState<BankTransaction | null>(null);
   const [copiedId, setCopiedId] = useState(false);
 
@@ -120,6 +127,9 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
           transactions: BankTransaction[];
           notifications: BankNotification[];
           financing: FinancingRequest[];
+          cardTransactions?: CardTransaction[];
+          depositMethods?: DepositMethod[];
+          depositRequests?: DepositRequest[];
         }>('/api/client/overview'),
         apiRequest<{ beneficiaries: Beneficiary[] }>('/api/client/beneficiaries'),
       ]);
@@ -128,6 +138,9 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
       setTransactions(overview.transactions);
       setNotifications(overview.notifications);
       setFinancing(overview.financing);
+      setCardTransactions(overview.cardTransactions || []);
+      setDepositMethods(overview.depositMethods || []);
+      setDepositRequests(overview.depositRequests || []);
       setBeneficiaries(bens.beneficiaries);
     } finally {
       setLoading(false);
@@ -135,12 +148,33 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
   }, []);
 
   useEffect(() => {
-    loadData();
+    void loadData();
     const onFocus = () => {
       void loadData();
     };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(resolveApiUrl('/api/client/events'), { withCredentials: true });
+      es.onmessage = (ev) => {
+        try {
+          const parsed = JSON.parse(ev.data);
+          if (parsed?.type && parsed.type !== 'connected') {
+            void loadData();
+          }
+        } catch {
+          // ignore ping or malformed event
+        }
+      };
+    } catch {
+      // ignore SSE setup errors on unsupported browsers
+    }
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      if (es) es.close();
+    };
   }, [loadData]);
 
   const primaryCurrency: CurrencyCode = user?.preferredCurrency || accounts[0]?.currency || 'EUR';
@@ -674,6 +708,10 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
               {tab === 'deposits' && (
                 <DepositView
                   accounts={accounts}
+                  depositMethods={depositMethods}
+                  depositRequests={depositRequests}
+                  preselectedMethodId={preselectedDepositMethodId}
+                  onClearPreselectedMethod={() => setPreselectedDepositMethodId(undefined)}
                   onRefresh={loadData}
                   onNavigateSupport={() => handleTabChange('support')}
                 />
@@ -683,7 +721,13 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
                   cards={cards}
                   accounts={accounts}
                   transactions={transactions}
+                  cardTransactions={cardTransactions}
+                  depositMethods={depositMethods}
                   onRefresh={loadData}
+                  onOpenDepositsWithMethod={(methodId) => {
+                    setPreselectedDepositMethodId(methodId);
+                    handleTabChange('deposits');
+                  }}
                 />
               )}
               {tab === 'beneficiaries' && (
@@ -700,6 +744,8 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
                 <TransactionsHistoryView
                   transactions={transactions}
                   accounts={accounts}
+                  depositRequests={depositRequests}
+                  cardTransactions={cardTransactions}
                   onResumeTransfer={(tx) => {
                     setResumeTransferTx(tx);
                     handleTabChange('transfers');

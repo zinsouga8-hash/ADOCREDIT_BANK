@@ -1,9 +1,13 @@
 import type {
   AccountStatus,
   AccountType,
+  CardDeliveryStepKey,
   CardStatus,
+  CardTransactionType,
   CardType,
   CurrencyCode,
+  DepositMethodStatus,
+  DepositRequestStatus,
   FinancingStatus,
   KycIdDocumentType,
   PermissionCode,
@@ -77,6 +81,33 @@ export interface BankAccount {
   ownerLabel?: string;
 }
 
+export interface CardDeliveryStep {
+  id: string;
+  deliveryRequestId: string;
+  stepNumber: number;
+  stepKey: CardDeliveryStepKey;
+  title: string;
+  description: string;
+  status: 'pending' | 'in_progress' | 'completed';
+  completedAt: string | null;
+  updatedAt: string;
+}
+
+export interface CardDeliveryRequest {
+  id: string;
+  reference: string;
+  cardId: string;
+  userId: string;
+  recipientName: string;
+  shippingAddress: string;
+  currentStep: number;
+  status: 'pending' | 'in_progress' | 'shipped' | 'delivered';
+  trackingNote: string;
+  steps: CardDeliveryStep[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface BankCard {
   id: string;
   userId: string;
@@ -87,6 +118,8 @@ export interface BankCard {
   tierLabel: string;
   holderName: string;
   expirySim: string;
+  cvvSim?: string;
+  balanceCents: number;
   dailyLimitCents: number;
   monthlyLimitCents: number;
   status: CardStatus;
@@ -94,6 +127,12 @@ export interface BankCard {
   createdAt: string;
   updatedAt: string;
   ownerLabel?: string;
+  ownerName?: string;
+  ownerEmail?: string;
+  accountNumber?: string;
+  ibanSim?: string;
+  accountCurrency?: CurrencyCode;
+  deliveryRequest?: CardDeliveryRequest | null;
 }
 
 export interface Beneficiary {
@@ -259,3 +298,65 @@ export interface AccountIdentifierHistoryEntry {
   reason: string;
   createdAt: string;
 }
+
+export interface CardTransaction {
+  id: string;
+  reference: string;
+  cardId: string;
+  userId: string;
+  accountId: string | null;
+  operationType: CardTransactionType;
+  direction: 'credit' | 'debit';
+  amountCents: number;
+  currency: CurrencyCode;
+  balanceAfterCents: number;
+  description: string;
+  reason: string;
+  status: 'completed' | 'rejected';
+  adminUserId: string | null;
+  linkedTransactionId: string | null;
+  createdAt: string;
+  cardMaskedPan?: string;
+}
+
+export interface DepositMethod {
+  id: string;
+  name: string;
+  shortDescription: string;
+  instructions: string;
+  displayInfo: string;
+  currency: CurrencyCode;
+  status: DepositMethodStatus;
+  isUsdtDemo: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DepositRequest {
+  id: string;
+  reference: string;
+  userId: string;
+  accountId: string;
+  methodId: string;
+  methodName: string;
+  amountCents: number;
+  currency: CurrencyCode;
+  comment: string;
+  hasProof: boolean;
+  proofFileName: string | null;
+  proofMimeType: string | null;
+  proofSizeBytes: number;
+  status: DepositRequestStatus;
+  adminComment: string;
+  reviewedBy: string | null;
+  reviewedByLabel: string;
+  reviewedAt: string | null;
+  transactionId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  ownerName?: string;
+  ownerEmail?: string;
+  accountNumber?: string;
+  ibanSim?: string;
+}
+

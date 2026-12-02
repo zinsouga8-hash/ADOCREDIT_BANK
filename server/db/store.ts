@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { EventEmitter } from 'events';
 import fs from 'fs';
 import path from 'path';
 import { Pool, PoolClient } from 'pg';
@@ -11,6 +12,11 @@ import type {
   DbAuditLog,
   DbBeneficiary,
   DbCard,
+  DbCardTransaction,
+  DbDeliveryRequest,
+  DbDeliveryStep,
+  DbDepositMethod,
+  DbDepositRequest,
   DbDocument,
   DbFinancingRequest,
   DbNotification,
@@ -26,8 +32,12 @@ import type {
   UserKycData,
 } from './types.ts';
 import {
+  CARD_DELIVERY_STEPS,
   CURRENCIES,
+  CardTransactionType,
   CurrencyCode,
+  DepositMethodStatus,
+  DepositRequestStatus,
   PublicLoanRequestStatus,
   RoleCode,
   TRANSFER_VERIFICATION_STEP_CONFIG,
@@ -39,7 +49,22 @@ import {
 import {
   generateAccountSecurityCodes,
   generateCustomAccountIdentifier,
+  generateRef,
+  generateSimCvv,
 } from '../utils/crypto.ts';
+
+export interface BankLiveEvent {
+  type:
+    | 'cards_updated'
+    | 'card_balance_updated'
+    | 'deposit_methods_updated'
+    | 'deposit_requests_updated'
+    | 'accounts_updated'
+    | 'transactions_updated'
+    | 'delivery_updated';
+  userId?: string | null;
+  at: string;
+}
 
 interface LocalDbState {
   users: DbUser[];
@@ -47,6 +72,11 @@ interface LocalDbState {
   sessions: DbSession[];
   accounts: DbAccount[];
   cards: DbCard[];
+  cardTransactions: DbCardTransaction[];
+  depositMethods: DbDepositMethod[];
+  depositRequests: DbDepositRequest[];
+  deliveryRequests: DbDeliveryRequest[];
+  deliverySteps: DbDeliveryStep[];
   beneficiaries: DbBeneficiary[];
   transactions: DbTransaction[];
   financingRequests: DbFinancingRequest[];
@@ -57,6 +87,42 @@ interface LocalDbState {
   adminActions: DbAdminAction[];
   auditLogs: DbAuditLog[];
   settings: SystemSettingsMap;
+}
+
+function buildDefaultDemoDepositMethods(): DbDepositMethod[] {
+  const now = new Date().toISOString();
+  return [
+    {
+      id: '11111111-1111-4111-8111-111111111101',
+      name: 'Virement bancaire de démonstration (EUR)',
+      shortDescription:
+        'Méthode de démonstration standard par référence interne sans collecte réelle de fonds.',
+      instructions:
+        'Indiquez le montant souhaité ci-dessous, saisissez votre commentaire éventuel et joignez un justificatif de test si disponible. Votre demande sera vérifiée par un administrateur avant tout crédit de démonstration.',
+      displayInfo: 'Référence de simulation : DEMO-SEPA-ADOCREDIT · Délai de validation admin : sous contrôle manuel',
+      currency: 'EUR',
+      status: 'active',
+      isUsdtDemo: false,
+      createdBy: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: '11111111-1111-4111-8111-111111111102',
+      name: 'Dépôt USDT TRC20 (Démonstration fictive)',
+      shortDescription:
+        'Présentation visuelle fictive de dépôt USDT — aucune adresse réelle générée, aucun transfert crypto réel.',
+      instructions:
+        'Cette option sert uniquement à démontrer le parcours de soumission USDT dans la plateforme. Ne transférez aucun actif numérique réel. Soumettez simplement votre demande pour examen administratif.',
+      displayInfo: 'MODE DÉMONSTRATION FICTIF UNIQUEMENT — Réseau affiché : TRC20 (Simulé, sans adresse active)',
+      currency: 'USD',
+      status: 'active',
+      isUsdtDemo: true,
+      createdBy: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
 }
 
 const DEFAULT_SETTINGS: SystemSettingsMap = {
@@ -75,6 +141,26 @@ class BankStore {
   private pgInitPromise: Promise<void> | null = null;
   private localState: LocalDbState | null = null;
   private lockQueue: Promise<unknown> = Promise.resolve();
+  private eventBus = new EventEmitter();
+
+  constructor() {
+    this.eventBus.setMaxListeners(200);
+  }
+
+  emitBankEvent(type: BankLiveEvent['type'], userId?: string | null) {
+    this.eventBus.emit('bank_event', {
+      type,
+      userId: userId || null,
+      at: new Date().toISOString(),
+    } satisfies BankLiveEvent);
+  }
+
+  subscribeBankEvents(listener: (event: BankLiveEvent) => void): () => void {
+    this.eventBus.on('bank_event', listener);
+    return () => {
+      this.eventBus.off('bank_event', listener);
+    };
+  }
 
   getBackendMode(): 'postgresql' | 'local_simulation' {
     return isPostgresConfigured ? 'postgresql' : 'local_simulation';
@@ -98,6 +184,7 @@ class BankStore {
       if (!this.pgInitPromise) {
         this.pgInitPromise = (async () => {
           await runPostgresMigrations(this.pool!);
+          await this.ensureDefaultPgDepositMethods(this.pool!);
           this.pgReady = true;
         })().catch((err) => {
           this.pgInitPromise = null;
@@ -109,6 +196,19 @@ class BankStore {
     return this.pool;
   }
 
+  private async ensureDefaultPgDepositMethods(pool: Pool): Promise<void> {
+    const existing = await pool.query('SELECT COUNT(*)::int AS c FROM deposit_methods');
+    if (Number(existing.rows[0]?.c || 0) > 0) return;
+    for (const m of buildDefaultDemoDepositMethods()) {
+      await pool.query(
+        `INSERT INTO deposit_methods (id, name, short_description, instructions, display_info, currency, status, is_usdt_demo)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (id) DO NOTHING`,
+        [m.id, m.name, m.shortDescription, m.instructions, m.displayInfo, m.currency, m.status, m.isUsdtDemo]
+      );
+    }
+  }
+
   private loadLocalState(): LocalDbState {
     if (this.localState) return this.localState;
     if (!fs.existsSync(DATA_DIR)) {
@@ -118,12 +218,23 @@ class BankStore {
       try {
         const raw = fs.readFileSync(DATA_FILE, 'utf8');
         const parsed = JSON.parse(raw) as Partial<LocalDbState>;
+        const normalizedCards = (parsed.cards || []).map((c) => ({
+          ...c,
+          balanceCents: Number.isFinite((c as any).balanceCents) ? Number((c as any).balanceCents) : 0,
+          cvvSim: (c as any).cvvSim || generateSimCvv(),
+        }));
+        const hasMethods = Array.isArray(parsed.depositMethods) && parsed.depositMethods.length > 0;
         this.localState = {
           users: parsed.users || [],
           otpCodes: parsed.otpCodes || [],
           sessions: parsed.sessions || [],
           accounts: parsed.accounts || [],
-          cards: parsed.cards || [],
+          cards: normalizedCards,
+          cardTransactions: parsed.cardTransactions || [],
+          depositMethods: hasMethods ? parsed.depositMethods! : buildDefaultDemoDepositMethods(),
+          depositRequests: parsed.depositRequests || [],
+          deliveryRequests: parsed.deliveryRequests || [],
+          deliverySteps: parsed.deliverySteps || [],
           beneficiaries: parsed.beneficiaries || [],
           transactions: parsed.transactions || [],
           financingRequests: parsed.financingRequests || [],
@@ -146,6 +257,11 @@ class BankStore {
       sessions: [],
       accounts: [],
       cards: [],
+      cardTransactions: [],
+      depositMethods: buildDefaultDemoDepositMethods(),
+      depositRequests: [],
+      deliveryRequests: [],
+      deliverySteps: [],
       beneficiaries: [],
       transactions: [],
       financingRequests: [],
@@ -1305,6 +1421,8 @@ class BankStore {
       tierLabel: r.tier_label,
       holderName: r.holder_name,
       expirySim: r.expiry_sim,
+      cvvSim: r.cvv_sim || '',
+      balanceCents: Number(r.balance_cents || 0),
       dailyLimitCents: Number(r.daily_limit_cents),
       monthlyLimitCents: Number(r.monthly_limit_cents),
       status: r.status,
@@ -1314,13 +1432,22 @@ class BankStore {
     };
   }
 
-  async createCard(input: Omit<DbCard, 'id' | 'createdAt' | 'updatedAt'>): Promise<DbCard> {
+  async createCard(
+    input: Omit<DbCard, 'id' | 'createdAt' | 'updatedAt' | 'cvvSim' | 'balanceCents'> & {
+      cvvSim?: string;
+      balanceCents?: number;
+    }
+  ): Promise<DbCard> {
     const now = new Date().toISOString();
+    const cvvSim = input.cvvSim || generateSimCvv();
+    const balanceCents = input.balanceCents ?? 0;
     if (!isPostgresConfigured) {
       return this.withLocalLock((s) => {
         const card: DbCard = {
           id: crypto.randomUUID(),
           ...input,
+          cvvSim,
+          balanceCents,
           createdAt: now,
           updatedAt: now,
         };
@@ -1330,8 +1457,8 @@ class BankStore {
     }
     const pool = await this.getPool();
     const res = await pool.query(
-      `INSERT INTO cards (user_id, account_id, card_uid, masked_pan_sim, card_type, tier_label, holder_name, expiry_sim, daily_limit_cents, monthly_limit_cents, status, replaced_from_card_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+      `INSERT INTO cards (user_id, account_id, card_uid, masked_pan_sim, card_type, tier_label, holder_name, expiry_sim, cvv_sim, balance_cents, daily_limit_cents, monthly_limit_cents, status, replaced_from_card_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
       [
         input.userId,
         input.accountId,
@@ -1341,6 +1468,8 @@ class BankStore {
         input.tierLabel,
         input.holderName,
         input.expirySim,
+        cvvSim,
+        balanceCents,
         input.dailyLimitCents,
         input.monthlyLimitCents,
         input.status,
@@ -2945,11 +3074,1373 @@ class BankStore {
     return this.getSystemSettings();
   }
 
+  // ---------------------------------------------------------------------------
+  // CARD BALANCE, CARD TRANSACTIONS & TOP-UPS
+  // ---------------------------------------------------------------------------
+  private mapPgCardTx(r: any): DbCardTransaction {
+    return {
+      id: r.id,
+      reference: r.reference,
+      cardId: r.card_id,
+      userId: r.user_id,
+      accountId: r.account_id,
+      operationType: r.operation_type as CardTransactionType,
+      direction: r.direction,
+      amountCents: Number(r.amount_cents),
+      currency: r.currency as CurrencyCode,
+      balanceAfterCents: Number(r.balance_after_cents),
+      description: r.description || '',
+      reason: r.reason || '',
+      status: r.status,
+      idempotencyKey: r.idempotency_key || null,
+      adminUserId: r.admin_user_id || null,
+      linkedTransactionId: r.linked_transaction_id || null,
+      createdAt: new Date(r.created_at).toISOString(),
+    };
+  }
+
+  async listCardTransactionsByCard(cardId: string): Promise<DbCardTransaction[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        s.cardTransactions
+          .filter((ct) => ct.cardId === cardId)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .map((ct) => ({ ...ct }))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      'SELECT * FROM card_transactions WHERE card_id = $1 ORDER BY created_at DESC LIMIT 200',
+      [cardId]
+    );
+    return res.rows.map((r) => this.mapPgCardTx(r));
+  }
+
+  async listUserCardTransactions(userId: string): Promise<DbCardTransaction[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        s.cardTransactions
+          .filter((ct) => ct.userId === userId)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .map((ct) => ({ ...ct }))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      'SELECT * FROM card_transactions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 300',
+      [userId]
+    );
+    return res.rows.map((r) => this.mapPgCardTx(r));
+  }
+
+  async adminAdjustCardBalance(input: {
+    cardId: string;
+    direction: 'credit' | 'debit';
+    amountCents: number;
+    currency: CurrencyCode;
+    reason: string;
+    adminUserId: string;
+  }): Promise<{ card: DbCard; cardTx: DbCardTransaction; linkedTx: DbTransaction }> {
+    if (input.amountCents <= 0 || !Number.isInteger(input.amountCents)) {
+      throw new Error('INVALID_AMOUNT');
+    }
+    const now = new Date().toISOString();
+    const cardTxRef = generateRef(input.direction === 'credit' ? 'CRDC' : 'DBTC');
+    const ledgerRef = generateRef('CADM');
+
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const card = s.cards.find((c) => c.id === input.cardId);
+        if (!card) throw new Error('CARD_NOT_FOUND');
+        const account = s.accounts.find((a) => a.id === card.accountId);
+        const cardCurrency: CurrencyCode = account?.currency || input.currency;
+        const { convertedCents, rate } = convertCents(input.amountCents, input.currency, cardCurrency);
+        const currentBalance = Number(card.balanceCents || 0);
+
+        if (input.direction === 'debit' && currentBalance < convertedCents) {
+          throw new Error('INSUFFICIENT_CARD_FUNDS');
+        }
+
+        const nextBalance =
+          input.direction === 'credit'
+            ? currentBalance + convertedCents
+            : currentBalance - convertedCents;
+
+        card.balanceCents = nextBalance;
+        card.updatedAt = now;
+
+        const opTypeTx: DbTransaction['operationType'] =
+          input.direction === 'credit' ? 'card_admin_credit' : 'card_admin_debit';
+        const opTypeCard: CardTransactionType =
+          input.direction === 'credit' ? 'admin_credit' : 'admin_debit';
+
+        const linkedTx: DbTransaction = {
+          id: crypto.randomUUID(),
+          reference: ledgerRef,
+          userId: card.userId,
+          fromAccountId: null,
+          toAccountId: null,
+          beneficiaryId: null,
+          cardId: card.id,
+          operationType: opTypeTx,
+          amountCents: input.amountCents,
+          currency: input.currency,
+          exchangeRate: rate,
+          convertedAmountCents: convertedCents,
+          targetCurrency: cardCurrency,
+          description: `${
+            input.direction === 'credit' ? 'Crédit carte par administration' : 'Débit carte par administration'
+          } (${card.maskedPanSim}) — ${input.reason}`,
+          status: 'completed',
+          reviewedBy: input.adminUserId,
+          reviewNote: input.reason,
+          reversedByTxId: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        s.transactions.push(linkedTx);
+
+        const cardTx: DbCardTransaction = {
+          id: crypto.randomUUID(),
+          reference: cardTxRef,
+          cardId: card.id,
+          userId: card.userId,
+          accountId: card.accountId,
+          operationType: opTypeCard,
+          direction: input.direction,
+          amountCents: convertedCents,
+          currency: cardCurrency,
+          balanceAfterCents: nextBalance,
+          description: linkedTx.description,
+          reason: input.reason,
+          status: 'completed',
+          idempotencyKey: null,
+          adminUserId: input.adminUserId,
+          linkedTransactionId: linkedTx.id,
+          createdAt: now,
+        };
+        s.cardTransactions.push(cardTx);
+
+        return { card: { ...card }, cardTx: { ...cardTx }, linkedTx: { ...linkedTx } };
+      });
+    }
+
+    return this.withPgTx(async (client) => {
+      const cardRes = await client.query('SELECT * FROM cards WHERE id = $1 FOR UPDATE', [input.cardId]);
+      if (cardRes.rowCount === 0) throw new Error('CARD_NOT_FOUND');
+      const cardRow = cardRes.rows[0];
+
+      const accRes = await client.query('SELECT currency FROM accounts WHERE id = $1 LIMIT 1', [
+        cardRow.account_id,
+      ]);
+      const cardCurrency: CurrencyCode = (accRes.rows[0]?.currency as CurrencyCode) || input.currency;
+      const { convertedCents, rate } = convertCents(input.amountCents, input.currency, cardCurrency);
+      const currentBalance = Number(cardRow.balance_cents || 0);
+
+      if (input.direction === 'debit' && currentBalance < convertedCents) {
+        throw new Error('INSUFFICIENT_CARD_FUNDS');
+      }
+
+      const nextBalance =
+        input.direction === 'credit' ? currentBalance + convertedCents : currentBalance - convertedCents;
+
+      const updCard = await client.query(
+        'UPDATE cards SET balance_cents = $1, updated_at = NOW() WHERE id = $2 RETURNING *',
+        [nextBalance, input.cardId]
+      );
+
+      const opTypeTx: DbTransaction['operationType'] =
+        input.direction === 'credit' ? 'card_admin_credit' : 'card_admin_debit';
+      const opTypeCard: CardTransactionType =
+        input.direction === 'credit' ? 'admin_credit' : 'admin_debit';
+      const desc = `${
+        input.direction === 'credit' ? 'Crédit carte par administration' : 'Débit carte par administration'
+      } (${cardRow.masked_pan_sim}) — ${input.reason}`;
+
+      const insTx = await client.query(
+        `INSERT INTO transactions (
+           reference, user_id, card_id, operation_type, amount_cents, currency,
+           exchange_rate, converted_amount_cents, target_currency, description, status, reviewed_by, review_note
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'completed',$11,$12) RETURNING *`,
+        [
+          ledgerRef,
+          cardRow.user_id,
+          cardRow.id,
+          opTypeTx,
+          input.amountCents,
+          input.currency,
+          rate,
+          convertedCents,
+          cardCurrency,
+          desc,
+          input.adminUserId,
+          input.reason,
+        ]
+      );
+
+      const insCardTx = await client.query(
+        `INSERT INTO card_transactions (
+           reference, card_id, user_id, account_id, operation_type, direction,
+           amount_cents, currency, balance_after_cents, description, reason, status, admin_user_id, linked_transaction_id
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'completed',$12,$13) RETURNING *`,
+        [
+          cardTxRef,
+          cardRow.id,
+          cardRow.user_id,
+          cardRow.account_id,
+          opTypeCard,
+          input.direction,
+          convertedCents,
+          cardCurrency,
+          nextBalance,
+          desc,
+          input.reason,
+          input.adminUserId,
+          insTx.rows[0].id,
+        ]
+      );
+
+      return {
+        card: this.mapPgCard(updCard.rows[0]),
+        cardTx: this.mapPgCardTx(insCardTx.rows[0]),
+        linkedTx: this.mapPgTx(insTx.rows[0]),
+      };
+    });
+  }
+
+  async topupCardFromAccount(input: {
+    userId: string;
+    cardId: string;
+    accountId: string;
+    amountCents: number;
+    currency: CurrencyCode;
+    idempotencyKey?: string | null;
+  }): Promise<{
+    card: DbCard;
+    account: DbAccount;
+    cardTx: DbCardTransaction;
+    transaction: DbTransaction;
+    alreadyProcessed: boolean;
+  }> {
+    if (input.amountCents <= 0 || !Number.isInteger(input.amountCents)) {
+      throw new Error('INVALID_AMOUNT');
+    }
+    const now = new Date().toISOString();
+    const txRef = generateRef('RECH');
+    const cardTxRef = generateRef('CRTP');
+
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        if (input.idempotencyKey) {
+          const existingCardTx = s.cardTransactions.find(
+            (ct) => ct.userId === input.userId && ct.idempotencyKey === input.idempotencyKey
+          );
+          if (existingCardTx) {
+            const card = s.cards.find((c) => c.id === existingCardTx.cardId)!;
+            const account = s.accounts.find((a) => a.id === existingCardTx.accountId)!;
+            const transaction = s.transactions.find((t) => t.id === existingCardTx.linkedTransactionId)!;
+            return {
+              card: { ...card },
+              account: { ...account },
+              cardTx: { ...existingCardTx },
+              transaction: { ...transaction },
+              alreadyProcessed: true,
+            };
+          }
+        }
+
+        const card = s.cards.find((c) => c.id === input.cardId && c.userId === input.userId);
+        if (!card) throw new Error('CARD_NOT_FOUND');
+        if (card.status !== 'active') throw new Error('CARD_NOT_ACTIVE');
+
+        const account = s.accounts.find((a) => a.id === input.accountId && a.userId === input.userId);
+        if (!account) throw new Error('ACCOUNT_NOT_FOUND');
+        if (account.status !== 'active') throw new Error('SOURCE_ACCOUNT_UNAVAILABLE');
+
+        const cardHostAccount = s.accounts.find((a) => a.id === card.accountId) || account;
+        const { convertedCents: accountDebitCents } = convertCents(
+          input.amountCents,
+          input.currency,
+          account.currency
+        );
+        const { rate, convertedCents: cardCreditCents } = convertCents(
+          input.amountCents,
+          input.currency,
+          cardHostAccount.currency
+        );
+
+        if (account.availableBalanceCents < accountDebitCents) {
+          throw new Error('INSUFFICIENT_FUNDS');
+        }
+
+        account.availableBalanceCents -= accountDebitCents;
+        account.ledgerBalanceCents -= accountDebitCents;
+        account.updatedAt = now;
+
+        const nextCardBalance = Number(card.balanceCents || 0) + cardCreditCents;
+        card.balanceCents = nextCardBalance;
+        card.updatedAt = now;
+
+        const desc = `Rechargement carte ${card.maskedPanSim} depuis compte ${account.accountNumber}`;
+        const tx: DbTransaction = {
+          id: crypto.randomUUID(),
+          reference: txRef,
+          userId: input.userId,
+          fromAccountId: account.id,
+          toAccountId: null,
+          beneficiaryId: null,
+          cardId: card.id,
+          operationType: 'card_topup',
+          amountCents: accountDebitCents,
+          currency: account.currency,
+          exchangeRate: rate,
+          convertedAmountCents: cardCreditCents,
+          targetCurrency: cardHostAccount.currency,
+          description: desc,
+          status: 'completed',
+          idempotencyKey: input.idempotencyKey || null,
+          progressStage: 'completed',
+          reviewedBy: null,
+          reviewNote: 'Rechargement instantané validé par PIN client',
+          reversedByTxId: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        s.transactions.push(tx);
+
+        const cardTx: DbCardTransaction = {
+          id: crypto.randomUUID(),
+          reference: cardTxRef,
+          cardId: card.id,
+          userId: input.userId,
+          accountId: account.id,
+          operationType: 'account_topup',
+          direction: 'credit',
+          amountCents: cardCreditCents,
+          currency: cardHostAccount.currency,
+          balanceAfterCents: nextCardBalance,
+          description: desc,
+          reason: 'Transfert depuis le compte principal',
+          status: 'completed',
+          idempotencyKey: input.idempotencyKey || null,
+          adminUserId: null,
+          linkedTransactionId: tx.id,
+          createdAt: now,
+        };
+        s.cardTransactions.push(cardTx);
+
+        return {
+          card: { ...card },
+          account: { ...account },
+          cardTx: { ...cardTx },
+          transaction: { ...tx },
+          alreadyProcessed: false,
+        };
+      });
+    }
+
+    return this.withPgTx(async (client) => {
+      if (input.idempotencyKey) {
+        const dupRes = await client.query(
+          'SELECT * FROM card_transactions WHERE user_id = $1 AND idempotency_key = $2 LIMIT 1',
+          [input.userId, input.idempotencyKey]
+        );
+        if (dupRes.rowCount! > 0) {
+          const ct = this.mapPgCardTx(dupRes.rows[0]);
+          const [cardR, accR, txR] = await Promise.all([
+            client.query('SELECT * FROM cards WHERE id = $1', [ct.cardId]),
+            client.query(
+              `SELECT a.*, b.available_balance_cents, b.ledger_balance_cents FROM accounts a JOIN account_balances b ON b.account_id = a.id WHERE a.id = $1`,
+              [ct.accountId]
+            ),
+            client.query('SELECT * FROM transactions WHERE id = $1', [ct.linkedTransactionId]),
+          ]);
+          return {
+            card: this.mapPgCard(cardR.rows[0]),
+            account: this.mapPgAccount(accR.rows[0]),
+            cardTx: ct,
+            transaction: this.mapPgTx(txR.rows[0]),
+            alreadyProcessed: true,
+          };
+        }
+      }
+
+      const accRes = await client.query(
+        `SELECT a.*, b.available_balance_cents, b.ledger_balance_cents
+         FROM accounts a JOIN account_balances b ON b.account_id = a.id
+         WHERE a.id = $1 AND a.user_id = $2 FOR UPDATE`,
+        [input.accountId, input.userId]
+      );
+      if (accRes.rowCount === 0) throw new Error('ACCOUNT_NOT_FOUND');
+      const accRow = accRes.rows[0];
+      if (accRow.status !== 'active') throw new Error('SOURCE_ACCOUNT_UNAVAILABLE');
+
+      const cardRes = await client.query(
+        'SELECT * FROM cards WHERE id = $1 AND user_id = $2 FOR UPDATE',
+        [input.cardId, input.userId]
+      );
+      if (cardRes.rowCount === 0) throw new Error('CARD_NOT_FOUND');
+      const cardRow = cardRes.rows[0];
+      if (cardRow.status !== 'active') throw new Error('CARD_NOT_ACTIVE');
+
+      const hostAccRes = await client.query('SELECT currency FROM accounts WHERE id = $1', [
+        cardRow.account_id,
+      ]);
+      const cardCurrency: CurrencyCode =
+        (hostAccRes.rows[0]?.currency as CurrencyCode) || (accRow.currency as CurrencyCode);
+      const accountCurrency = accRow.currency as CurrencyCode;
+
+      const { convertedCents: accountDebitCents } = convertCents(
+        input.amountCents,
+        input.currency,
+        accountCurrency
+      );
+      const { rate, convertedCents: cardCreditCents } = convertCents(
+        input.amountCents,
+        input.currency,
+        cardCurrency
+      );
+
+      if (Number(accRow.available_balance_cents) < accountDebitCents) {
+        throw new Error('INSUFFICIENT_FUNDS');
+      }
+
+      await client.query(
+        `UPDATE account_balances
+         SET available_balance_cents = available_balance_cents - $1,
+             ledger_balance_cents = ledger_balance_cents - $1,
+             updated_at = NOW()
+         WHERE account_id = $2`,
+        [accountDebitCents, input.accountId]
+      );
+
+      const nextCardBalance = Number(cardRow.balance_cents || 0) + cardCreditCents;
+      const updCard = await client.query(
+        'UPDATE cards SET balance_cents = $1, updated_at = NOW() WHERE id = $2 RETURNING *',
+        [nextCardBalance, input.cardId]
+      );
+
+      const desc = `Rechargement carte ${cardRow.masked_pan_sim} depuis compte ${accRow.account_number}`;
+      const insTx = await client.query(
+        `INSERT INTO transactions (
+           reference, user_id, from_account_id, card_id, operation_type,
+           amount_cents, currency, exchange_rate, converted_amount_cents, target_currency,
+           description, status, idempotency_key, progress_stage, review_note
+         ) VALUES ($1,$2,$3,$4,'card_topup',$5,$6,$7,$8,$9,$10,'completed',$11,'completed','Rechargement instantané validé par PIN client')
+         RETURNING *`,
+        [
+          txRef,
+          input.userId,
+          input.accountId,
+          input.cardId,
+          accountDebitCents,
+          accountCurrency,
+          rate,
+          cardCreditCents,
+          cardCurrency,
+          desc,
+          input.idempotencyKey || null,
+        ]
+      );
+
+      const insCardTx = await client.query(
+        `INSERT INTO card_transactions (
+           reference, card_id, user_id, account_id, operation_type, direction,
+           amount_cents, currency, balance_after_cents, description, reason, status, idempotency_key, linked_transaction_id
+         ) VALUES ($1,$2,$3,$4,'account_topup','credit',$5,$6,$7,$8,'Transfert depuis le compte principal','completed',$9,$10)
+         RETURNING *`,
+        [
+          cardTxRef,
+          input.cardId,
+          input.userId,
+          input.accountId,
+          cardCreditCents,
+          cardCurrency,
+          nextCardBalance,
+          desc,
+          input.idempotencyKey || null,
+          insTx.rows[0].id,
+        ]
+      );
+
+      const updatedAcc = await client.query(
+        `SELECT a.*, b.available_balance_cents, b.ledger_balance_cents
+         FROM accounts a JOIN account_balances b ON b.account_id = a.id WHERE a.id = $1`,
+        [input.accountId]
+      );
+
+      return {
+        card: this.mapPgCard(updCard.rows[0]),
+        account: this.mapPgAccount(updatedAcc.rows[0]),
+        cardTx: this.mapPgCardTx(insCardTx.rows[0]),
+        transaction: this.mapPgTx(insTx.rows[0]),
+        alreadyProcessed: false,
+      };
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // SUIVI DE LIVRAISON DE CARTE (6 ÉTAPES)
+  // ---------------------------------------------------------------------------
+  async ensureDeliveryRequestForCard(input: {
+    cardId: string;
+    userId: string;
+    recipientName: string;
+    shippingAddress: string;
+    initialStep?: number;
+  }): Promise<{ request: DbDeliveryRequest; steps: DbDeliveryStep[] }> {
+    const stepNum = Math.min(6, Math.max(1, input.initialStep ?? 1));
+    const now = new Date().toISOString();
+    const deliveryStatus: DbDeliveryRequest['status'] =
+      stepNum >= 6 ? 'delivered' : stepNum >= 5 ? 'shipped' : stepNum >= 2 ? 'in_progress' : 'pending';
+
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        let req = s.deliveryRequests.find((d) => d.cardId === input.cardId);
+        if (!req) {
+          req = {
+            id: crypto.randomUUID(),
+            reference: generateRef('LIVR'),
+            cardId: input.cardId,
+            userId: input.userId,
+            recipientName: input.recipientName,
+            shippingAddress: input.shippingAddress,
+            currentStep: stepNum,
+            status: deliveryStatus,
+            trackingNote: 'Dossier de fabrication initialisé',
+            createdAt: now,
+            updatedAt: now,
+          };
+          s.deliveryRequests.push(req);
+          for (const st of CARD_DELIVERY_STEPS) {
+            const stStatus =
+              st.stepNumber < stepNum
+                ? 'completed'
+                : st.stepNumber === stepNum
+                ? stepNum === 6
+                  ? 'completed'
+                  : 'in_progress'
+                : 'pending';
+            s.deliverySteps.push({
+              id: crypto.randomUUID(),
+              deliveryRequestId: req.id,
+              stepNumber: st.stepNumber,
+              stepKey: st.key,
+              title: st.label,
+              description: st.description,
+              status: stStatus,
+              completedAt: stStatus === 'completed' ? now : null,
+              updatedAt: now,
+            });
+          }
+        }
+        const steps = s.deliverySteps
+          .filter((st) => st.deliveryRequestId === req!.id)
+          .sort((a, b) => a.stepNumber - b.stepNumber)
+          .map((st) => ({ ...st }));
+        return { request: { ...req }, steps };
+      });
+    }
+
+    return this.withPgTx(async (client) => {
+      const existing = await client.query('SELECT * FROM delivery_requests WHERE card_id = $1 LIMIT 1', [
+        input.cardId,
+      ]);
+      let reqRow = existing.rows[0];
+      if (!reqRow) {
+        const ins = await client.query(
+          `INSERT INTO delivery_requests (reference, card_id, user_id, recipient_name, shipping_address, current_step, status, tracking_note)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+          [
+            generateRef('LIVR'),
+            input.cardId,
+            input.userId,
+            input.recipientName,
+            input.shippingAddress,
+            stepNum,
+            deliveryStatus,
+            'Dossier de fabrication initialisé',
+          ]
+        );
+        reqRow = ins.rows[0];
+        for (const st of CARD_DELIVERY_STEPS) {
+          const stStatus =
+            st.stepNumber < stepNum
+              ? 'completed'
+              : st.stepNumber === stepNum
+              ? stepNum === 6
+                ? 'completed'
+                : 'in_progress'
+              : 'pending';
+          await client.query(
+            `INSERT INTO delivery_steps (delivery_request_id, step_number, step_key, title, description, status, completed_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+            [
+              reqRow.id,
+              st.stepNumber,
+              st.key,
+              st.label,
+              st.description,
+              stStatus,
+              stStatus === 'completed' ? now : null,
+            ]
+          );
+        }
+      }
+      const stepsRes = await client.query(
+        'SELECT * FROM delivery_steps WHERE delivery_request_id = $1 ORDER BY step_number ASC',
+        [reqRow.id]
+      );
+      return {
+        request: this.mapPgDeliveryRequest(reqRow),
+        steps: stepsRes.rows.map((r) => this.mapPgDeliveryStep(r)),
+      };
+    });
+  }
+
+  private mapPgDeliveryRequest(r: any): DbDeliveryRequest {
+    return {
+      id: r.id,
+      reference: r.reference,
+      cardId: r.card_id,
+      userId: r.user_id,
+      recipientName: r.recipient_name,
+      shippingAddress: r.shipping_address || '',
+      currentStep: Number(r.current_step),
+      status: r.status,
+      trackingNote: r.tracking_note || '',
+      createdAt: new Date(r.created_at).toISOString(),
+      updatedAt: new Date(r.updated_at).toISOString(),
+    };
+  }
+
+  private mapPgDeliveryStep(r: any): DbDeliveryStep {
+    return {
+      id: r.id,
+      deliveryRequestId: r.delivery_request_id,
+      stepNumber: Number(r.step_number),
+      stepKey: r.step_key,
+      title: r.title,
+      description: r.description || '',
+      status: r.status,
+      completedAt: r.completed_at ? new Date(r.completed_at).toISOString() : null,
+      updatedAt: new Date(r.updated_at).toISOString(),
+    };
+  }
+
+  async getDeliveryRequestByCardId(
+    cardId: string
+  ): Promise<{ request: DbDeliveryRequest; steps: DbDeliveryStep[] } | null> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const req = s.deliveryRequests.find((d) => d.cardId === cardId);
+        if (!req) return null;
+        const steps = s.deliverySteps
+          .filter((st) => st.deliveryRequestId === req.id)
+          .sort((a, b) => a.stepNumber - b.stepNumber)
+          .map((st) => ({ ...st }));
+        return { request: { ...req }, steps };
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM delivery_requests WHERE card_id = $1 LIMIT 1', [cardId]);
+    if (res.rowCount === 0) return null;
+    const req = this.mapPgDeliveryRequest(res.rows[0]);
+    const stepsRes = await pool.query(
+      'SELECT * FROM delivery_steps WHERE delivery_request_id = $1 ORDER BY step_number ASC',
+      [req.id]
+    );
+    return { request: req, steps: stepsRes.rows.map((r) => this.mapPgDeliveryStep(r)) };
+  }
+
+  async listUserDeliveryRequests(
+    userId: string
+  ): Promise<Array<DbDeliveryRequest & { steps: DbDeliveryStep[] }>> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        s.deliveryRequests
+          .filter((d) => d.userId === userId)
+          .map((d) => ({
+            ...d,
+            steps: s.deliverySteps
+              .filter((st) => st.deliveryRequestId === d.id)
+              .sort((a, b) => a.stepNumber - b.stepNumber)
+              .map((st) => ({ ...st })),
+          }))
+      );
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      'SELECT * FROM delivery_requests WHERE user_id = $1 ORDER BY created_at DESC',
+      [userId]
+    );
+    const out: Array<DbDeliveryRequest & { steps: DbDeliveryStep[] }> = [];
+    for (const row of res.rows) {
+      const req = this.mapPgDeliveryRequest(row);
+      const stepsRes = await pool.query(
+        'SELECT * FROM delivery_steps WHERE delivery_request_id = $1 ORDER BY step_number ASC',
+        [req.id]
+      );
+      out.push({ ...req, steps: stepsRes.rows.map((r) => this.mapPgDeliveryStep(r)) });
+    }
+    return out;
+  }
+
+  async updateCardDeliveryStep(input: {
+    cardId: string;
+    stepNumber: number;
+    trackingNote?: string;
+  }): Promise<{ request: DbDeliveryRequest; steps: DbDeliveryStep[] }> {
+    const stepNum = Math.min(6, Math.max(1, Math.round(input.stepNumber)));
+    const now = new Date().toISOString();
+    const deliveryStatus: DbDeliveryRequest['status'] =
+      stepNum >= 6 ? 'delivered' : stepNum >= 5 ? 'shipped' : stepNum >= 2 ? 'in_progress' : 'pending';
+
+    // Ensure delivery record exists first
+    const card = await this.getCardById(input.cardId);
+    if (!card) throw new Error('CARD_NOT_FOUND');
+    const owner = await this.getUserById(card.userId);
+    await this.ensureDeliveryRequestForCard({
+      cardId: card.id,
+      userId: card.userId,
+      recipientName: card.holderName,
+      shippingAddress: owner ? `${owner.address}, ${owner.country}` : 'Adresse client vérifiée',
+      initialStep: stepNum,
+    });
+
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const req = s.deliveryRequests.find((d) => d.cardId === input.cardId)!;
+        req.currentStep = stepNum;
+        req.status = deliveryStatus;
+        if (input.trackingNote !== undefined) req.trackingNote = input.trackingNote;
+        req.updatedAt = now;
+
+        const steps = s.deliverySteps
+          .filter((st) => st.deliveryRequestId === req.id)
+          .sort((a, b) => a.stepNumber - b.stepNumber);
+
+        for (const st of steps) {
+          if (st.stepNumber < stepNum || (stepNum === 6 && st.stepNumber === 6)) {
+            st.status = 'completed';
+            st.completedAt = st.completedAt || now;
+          } else if (st.stepNumber === stepNum) {
+            st.status = 'in_progress';
+            st.completedAt = null;
+          } else {
+            st.status = 'pending';
+            st.completedAt = null;
+          }
+          st.updatedAt = now;
+        }
+        return { request: { ...req }, steps: steps.map((st) => ({ ...st })) };
+      });
+    }
+
+    return this.withPgTx(async (client) => {
+      const upd = await client.query(
+        `UPDATE delivery_requests
+         SET current_step = $1, status = $2, tracking_note = COALESCE(NULLIF($3, ''), tracking_note), updated_at = NOW()
+         WHERE card_id = $4 RETURNING *`,
+        [stepNum, deliveryStatus, input.trackingNote || '', input.cardId]
+      );
+      const req = this.mapPgDeliveryRequest(upd.rows[0]);
+      const stepsRes = await client.query(
+        'SELECT * FROM delivery_steps WHERE delivery_request_id = $1 ORDER BY step_number ASC',
+        [req.id]
+      );
+      for (const st of stepsRes.rows) {
+        const n = Number(st.step_number);
+        const stStatus =
+          n < stepNum || (stepNum === 6 && n === 6)
+            ? 'completed'
+            : n === stepNum
+            ? 'in_progress'
+            : 'pending';
+        await client.query(
+          `UPDATE delivery_steps
+           SET status = $1, completed_at = CASE WHEN $1 = 'completed' THEN COALESCE(completed_at, NOW()) ELSE NULL END, updated_at = NOW()
+           WHERE id = $2`,
+          [stStatus, st.id]
+        );
+      }
+      const freshSteps = await client.query(
+        'SELECT * FROM delivery_steps WHERE delivery_request_id = $1 ORDER BY step_number ASC',
+        [req.id]
+      );
+      return { request: req, steps: freshSteps.rows.map((r) => this.mapPgDeliveryStep(r)) };
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // MOYENS DE DÉPÔT (CRUD ADMIN) & DEMANDES DE DÉPÔT (CLIENT -> ADMIN)
+  // ---------------------------------------------------------------------------
+  private mapPgDepositMethod(r: any): DbDepositMethod {
+    return {
+      id: r.id,
+      name: r.name,
+      shortDescription: r.short_description || '',
+      instructions: r.instructions || '',
+      displayInfo: r.display_info || '',
+      currency: (r.currency || 'EUR') as CurrencyCode,
+      status: r.status as DepositMethodStatus,
+      isUsdtDemo: Boolean(r.is_usdt_demo),
+      createdBy: r.created_by || null,
+      createdAt: new Date(r.created_at).toISOString(),
+      updatedAt: new Date(r.updated_at).toISOString(),
+    };
+  }
+
+  async listDepositMethods(activeOnly = false): Promise<DbDepositMethod[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        s.depositMethods
+          .filter((m) => (!activeOnly ? true : m.status === 'active'))
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+          .map((m) => ({ ...m }))
+      );
+    }
+    const pool = await this.getPool();
+    const res = activeOnly
+      ? await pool.query("SELECT * FROM deposit_methods WHERE status = 'active' ORDER BY created_at ASC")
+      : await pool.query('SELECT * FROM deposit_methods ORDER BY created_at ASC');
+    return res.rows.map((r) => this.mapPgDepositMethod(r));
+  }
+
+  async getDepositMethodById(id: string): Promise<DbDepositMethod | null> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const m = s.depositMethods.find((x) => x.id === id);
+        return m ? { ...m } : null;
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM deposit_methods WHERE id = $1 LIMIT 1', [id]);
+    return res.rowCount ? this.mapPgDepositMethod(res.rows[0]) : null;
+  }
+
+  async createDepositMethod(input: {
+    name: string;
+    shortDescription: string;
+    instructions: string;
+    displayInfo: string;
+    currency: CurrencyCode;
+    status: DepositMethodStatus;
+    isUsdtDemo: boolean;
+    createdBy: string;
+  }): Promise<DbDepositMethod> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const m: DbDepositMethod = {
+          id: crypto.randomUUID(),
+          ...input,
+          createdAt: now,
+          updatedAt: now,
+        };
+        s.depositMethods.push(m);
+        return { ...m };
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `INSERT INTO deposit_methods (name, short_description, instructions, display_info, currency, status, is_usdt_demo, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      [
+        input.name,
+        input.shortDescription,
+        input.instructions,
+        input.displayInfo,
+        input.currency,
+        input.status,
+        input.isUsdtDemo,
+        input.createdBy,
+      ]
+    );
+    return this.mapPgDepositMethod(res.rows[0]);
+  }
+
+  async updateDepositMethod(
+    id: string,
+    patch: Partial<
+      Pick<
+        DbDepositMethod,
+        'name' | 'shortDescription' | 'instructions' | 'displayInfo' | 'currency' | 'status' | 'isUsdtDemo'
+      >
+    >
+  ): Promise<DbDepositMethod | null> {
+    const now = new Date().toISOString();
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const m = s.depositMethods.find((x) => x.id === id);
+        if (!m) return null;
+        Object.assign(m, patch, { updatedAt: now });
+        return { ...m };
+      });
+    }
+    const sets: string[] = ['updated_at = NOW()'];
+    const vals: unknown[] = [];
+    let idx = 1;
+    if (patch.name !== undefined) {
+      sets.push(`name = $${idx++}`);
+      vals.push(patch.name);
+    }
+    if (patch.shortDescription !== undefined) {
+      sets.push(`short_description = $${idx++}`);
+      vals.push(patch.shortDescription);
+    }
+    if (patch.instructions !== undefined) {
+      sets.push(`instructions = $${idx++}`);
+      vals.push(patch.instructions);
+    }
+    if (patch.displayInfo !== undefined) {
+      sets.push(`display_info = $${idx++}`);
+      vals.push(patch.displayInfo);
+    }
+    if (patch.currency !== undefined) {
+      sets.push(`currency = $${idx++}`);
+      vals.push(patch.currency);
+    }
+    if (patch.status !== undefined) {
+      sets.push(`status = $${idx++}`);
+      vals.push(patch.status);
+    }
+    if (patch.isUsdtDemo !== undefined) {
+      sets.push(`is_usdt_demo = $${idx++}`);
+      vals.push(patch.isUsdtDemo);
+    }
+    vals.push(id);
+    const pool = await this.getPool();
+    const res = await pool.query(
+      `UPDATE deposit_methods SET ${sets.join(', ')} WHERE id = $${idx} RETURNING *`,
+      vals
+    );
+    return res.rowCount ? this.mapPgDepositMethod(res.rows[0]) : null;
+  }
+
+  async deleteDepositMethod(id: string): Promise<boolean> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        if (s.depositRequests.some((dr) => dr.methodId === id)) {
+          throw new Error('METHOD_IN_USE');
+        }
+        const idx = s.depositRequests ? s.depositMethods.findIndex((x) => x.id === id) : -1;
+        if (idx === -1) return false;
+        s.depositMethods.splice(idx, 1);
+        return true;
+      });
+    }
+    const pool = await this.getPool();
+    const check = await pool.query('SELECT 1 FROM deposit_requests WHERE method_id = $1 LIMIT 1', [id]);
+    if (check.rowCount! > 0) {
+      throw new Error('METHOD_IN_USE');
+    }
+    const res = await pool.query('DELETE FROM deposit_methods WHERE id = $1', [id]);
+    return (res.rowCount || 0) > 0;
+  }
+
+  private mapPgDepositRequest(r: any, includeProofData = false): DbDepositRequest {
+    return {
+      id: r.id,
+      reference: r.reference,
+      userId: r.user_id,
+      accountId: r.account_id,
+      methodId: r.method_id,
+      methodName: r.method_name,
+      amountCents: Number(r.amount_cents),
+      currency: r.currency as CurrencyCode,
+      comment: r.comment || '',
+      proofFileName: r.proof_file_name || null,
+      proofMimeType: r.proof_mime_type || null,
+      proofSizeBytes: Number(r.proof_size_bytes || 0),
+      proofBase64Data: includeProofData ? r.proof_base64_data || null : null,
+      status: r.status as DepositRequestStatus,
+      adminComment: r.admin_comment || '',
+      reviewedBy: r.reviewed_by || null,
+      reviewedByLabel: r.reviewed_by_label || '',
+      reviewedAt: r.reviewed_at ? new Date(r.reviewed_at).toISOString() : null,
+      transactionId: r.transaction_id || null,
+      createdAt: new Date(r.created_at).toISOString(),
+      updatedAt: new Date(r.updated_at).toISOString(),
+    };
+  }
+
+  async createDepositRequest(input: {
+    userId: string;
+    accountId: string;
+    methodId: string;
+    amountCents: number;
+    currency: CurrencyCode;
+    comment: string;
+    proofFileName?: string | null;
+    proofMimeType?: string | null;
+    proofSizeBytes?: number;
+    proofBase64Data?: string | null;
+  }): Promise<DbDepositRequest> {
+    if (input.amountCents <= 0 || !Number.isInteger(input.amountCents)) {
+      throw new Error('INVALID_AMOUNT');
+    }
+    const now = new Date().toISOString();
+    const reference = generateRef('DEP');
+
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const method = s.depositMethods.find((m) => m.id === input.methodId);
+        if (!method || method.status !== 'active') throw new Error('DEPOSIT_METHOD_UNAVAILABLE');
+        const account = s.accounts.find((a) => a.id === input.accountId && a.userId === input.userId);
+        if (!account) throw new Error('ACCOUNT_NOT_FOUND');
+        if (account.status !== 'active') throw new Error('ACCOUNT_UNAVAILABLE');
+
+        const req: DbDepositRequest = {
+          id: crypto.randomUUID(),
+          reference,
+          userId: input.userId,
+          accountId: input.accountId,
+          methodId: method.id,
+          methodName: method.name,
+          amountCents: input.amountCents,
+          currency: input.currency,
+          comment: input.comment || '',
+          proofFileName: input.proofFileName || null,
+          proofMimeType: input.proofMimeType || null,
+          proofSizeBytes: input.proofSizeBytes || 0,
+          proofBase64Data: input.proofBase64Data || null,
+          status: 'pending_validation',
+          adminComment: '',
+          reviewedBy: null,
+          reviewedByLabel: '',
+          reviewedAt: null,
+          transactionId: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        s.depositRequests.push(req);
+        return { ...req, proofBase64Data: null };
+      });
+    }
+
+    const pool = await this.getPool();
+    const methodRes = await pool.query('SELECT * FROM deposit_methods WHERE id = $1 LIMIT 1', [
+      input.methodId,
+    ]);
+    if (methodRes.rowCount === 0 || methodRes.rows[0].status !== 'active') {
+      throw new Error('DEPOSIT_METHOD_UNAVAILABLE');
+    }
+    const accRes = await pool.query(
+      'SELECT id, status FROM accounts WHERE id = $1 AND user_id = $2 LIMIT 1',
+      [input.accountId, input.userId]
+    );
+    if (accRes.rowCount === 0) throw new Error('ACCOUNT_NOT_FOUND');
+    if (accRes.rows[0].status !== 'active') throw new Error('ACCOUNT_UNAVAILABLE');
+
+    const res = await pool.query(
+      `INSERT INTO deposit_requests (
+         reference, user_id, account_id, method_id, method_name, amount_cents, currency,
+         comment, proof_file_name, proof_mime_type, proof_size_bytes, proof_base64_data, status
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'pending_validation')
+       RETURNING *`,
+      [
+        reference,
+        input.userId,
+        input.accountId,
+        methodRes.rows[0].id,
+        methodRes.rows[0].name,
+        input.amountCents,
+        input.currency,
+        input.comment || '',
+        input.proofFileName || null,
+        input.proofMimeType || null,
+        input.proofSizeBytes || 0,
+        input.proofBase64Data || null,
+      ]
+    );
+    return this.mapPgDepositRequest(res.rows[0], false);
+  }
+
+  async listDepositRequests(filter?: {
+    userId?: string;
+    status?: DepositRequestStatus;
+  }): Promise<DbDepositRequest[]> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) =>
+        s.depositRequests
+          .filter((r) => (!filter?.userId ? true : r.userId === filter.userId))
+          .filter((r) => (!filter?.status ? true : r.status === filter.status))
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .map((r) => ({ ...r, proofBase64Data: null }))
+      );
+    }
+    const pool = await this.getPool();
+    const conds: string[] = [];
+    const vals: unknown[] = [];
+    if (filter?.userId) {
+      vals.push(filter.userId);
+      conds.push(`user_id = $${vals.length}`);
+    }
+    if (filter?.status) {
+      vals.push(filter.status);
+      conds.push(`status = $${vals.length}`);
+    }
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+    const res = await pool.query(
+      `SELECT id, reference, user_id, account_id, method_id, method_name, amount_cents, currency,
+              comment, proof_file_name, proof_mime_type, proof_size_bytes, status, admin_comment,
+              reviewed_by, reviewed_by_label, reviewed_at, transaction_id, created_at, updated_at
+       FROM deposit_requests ${where} ORDER BY created_at DESC LIMIT 300`,
+      vals
+    );
+    return res.rows.map((r) => this.mapPgDepositRequest(r, false));
+  }
+
+  async getDepositRequestById(id: string, includeProof = true): Promise<DbDepositRequest | null> {
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const r = s.depositRequests.find((x) => x.id === id);
+        return r ? { ...r, proofBase64Data: includeProof ? r.proofBase64Data : null } : null;
+      });
+    }
+    const pool = await this.getPool();
+    const res = await pool.query('SELECT * FROM deposit_requests WHERE id = $1 LIMIT 1', [id]);
+    return res.rowCount ? this.mapPgDepositRequest(res.rows[0], includeProof) : null;
+  }
+
+  async reviewDepositRequest(input: {
+    requestId: string;
+    adminUserId: string;
+    adminLabel: string;
+    action: 'approve' | 'reject' | 'request_info';
+    comment: string;
+  }): Promise<{
+    request: DbDepositRequest;
+    transaction: DbTransaction | null;
+    alreadyProcessed: boolean;
+  }> {
+    const now = new Date().toISOString();
+
+    if (!isPostgresConfigured) {
+      return this.withLocalLock((s) => {
+        const req = s.depositRequests.find((r) => r.id === input.requestId);
+        if (!req) throw new Error('DEPOSIT_REQUEST_NOT_FOUND');
+
+        if (req.status === 'approved') {
+          const existingTx = req.transactionId
+            ? s.transactions.find((t) => t.id === req.transactionId) || null
+            : null;
+          if (input.action === 'approve') {
+            return {
+              request: { ...req, proofBase64Data: null },
+              transaction: existingTx ? { ...existingTx } : null,
+              alreadyProcessed: true,
+            };
+          }
+          throw new Error('DEPOSIT_ALREADY_APPROVED');
+        }
+        if (req.status === 'rejected' && input.action !== 'reject') {
+          throw new Error('DEPOSIT_ALREADY_REJECTED');
+        }
+
+        if (input.action === 'reject') {
+          req.status = 'rejected';
+          req.adminComment = input.comment;
+          req.reviewedBy = input.adminUserId;
+          req.reviewedByLabel = input.adminLabel;
+          req.reviewedAt = now;
+          req.updatedAt = now;
+          return {
+            request: { ...req, proofBase64Data: null },
+            transaction: null,
+            alreadyProcessed: false,
+          };
+        }
+
+        if (input.action === 'request_info') {
+          req.status = 'info_requested';
+          req.adminComment = input.comment;
+          req.reviewedBy = input.adminUserId;
+          req.reviewedByLabel = input.adminLabel;
+          req.reviewedAt = now;
+          req.updatedAt = now;
+          return {
+            request: { ...req, proofBase64Data: null },
+            transaction: null,
+            alreadyProcessed: false,
+          };
+        }
+
+        // Approve — strictly atomic credit ONCE
+        const acc = s.accounts.find((a) => a.id === req.accountId);
+        if (!acc) throw new Error('ACCOUNT_NOT_FOUND');
+        if (acc.status === 'closed' || acc.status === 'rejected') {
+          throw new Error('TARGET_ACCOUNT_UNAVAILABLE');
+        }
+
+        const { rate, convertedCents } = convertCents(req.amountCents, req.currency, acc.currency);
+        acc.availableBalanceCents += convertedCents;
+        acc.ledgerBalanceCents += convertedCents;
+        acc.updatedAt = now;
+
+        const tx: DbTransaction = {
+          id: crypto.randomUUID(),
+          reference: generateRef('DVAL'),
+          userId: req.userId,
+          fromAccountId: null,
+          toAccountId: acc.id,
+          beneficiaryId: null,
+          cardId: null,
+          operationType: 'deposit',
+          amountCents: req.amountCents,
+          currency: req.currency,
+          exchangeRate: rate,
+          convertedAmountCents: convertedCents,
+          targetCurrency: acc.currency,
+          description: `Dépôt validé (${req.methodName}) — Réf. ${req.reference}`,
+          status: 'completed',
+          idempotencyKey: `deposit_req:${req.id}`,
+          progressStage: 'completed',
+          reviewedBy: input.adminUserId,
+          reviewNote: input.comment || 'Dépôt validé par l’administration',
+          reversedByTxId: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        s.transactions.push(tx);
+
+        req.status = 'approved';
+        req.transactionId = tx.id;
+        req.adminComment = input.comment || 'Demande validée et créditée sur le compte.';
+        req.reviewedBy = input.adminUserId;
+        req.reviewedByLabel = input.adminLabel;
+        req.reviewedAt = now;
+        req.updatedAt = now;
+
+        return {
+          request: { ...req, proofBase64Data: null },
+          transaction: { ...tx },
+          alreadyProcessed: false,
+        };
+      });
+    }
+
+    return this.withPgTx(async (client) => {
+      const reqRes = await client.query('SELECT * FROM deposit_requests WHERE id = $1 FOR UPDATE', [
+        input.requestId,
+      ]);
+      if (reqRes.rowCount === 0) throw new Error('DEPOSIT_REQUEST_NOT_FOUND');
+      const r = reqRes.rows[0];
+
+      if (r.status === 'approved') {
+        if (input.action === 'approve') {
+          const txR = r.transaction_id
+            ? await client.query('SELECT * FROM transactions WHERE id = $1 LIMIT 1', [r.transaction_id])
+            : { rows: [] };
+          return {
+            request: this.mapPgDepositRequest(r, false),
+            transaction: txR.rows[0] ? this.mapPgTx(txR.rows[0]) : null,
+            alreadyProcessed: true,
+          };
+        }
+        throw new Error('DEPOSIT_ALREADY_APPROVED');
+      }
+      if (r.status === 'rejected' && input.action !== 'reject') {
+        throw new Error('DEPOSIT_ALREADY_REJECTED');
+      }
+
+      if (input.action === 'reject' || input.action === 'request_info') {
+        const nextStatus = input.action === 'reject' ? 'rejected' : 'info_requested';
+        const upd = await client.query(
+          `UPDATE deposit_requests
+           SET status = $1, admin_comment = $2, reviewed_by = $3, reviewed_by_label = $4, reviewed_at = NOW(), updated_at = NOW()
+           WHERE id = $5 RETURNING *`,
+          [nextStatus, input.comment, input.adminUserId, input.adminLabel, input.requestId]
+        );
+        return {
+          request: this.mapPgDepositRequest(upd.rows[0], false),
+          transaction: null,
+          alreadyProcessed: false,
+        };
+      }
+
+      // Approve — lock account balance and credit strictly once
+      const accRes = await client.query(
+        `SELECT a.*, b.available_balance_cents, b.ledger_balance_cents
+         FROM accounts a JOIN account_balances b ON b.account_id = a.id
+         WHERE a.id = $1 FOR UPDATE`,
+        [r.account_id]
+      );
+      if (accRes.rowCount === 0) throw new Error('ACCOUNT_NOT_FOUND');
+      const accRow = accRes.rows[0];
+      if (accRow.status === 'closed' || accRow.status === 'rejected') {
+        throw new Error('TARGET_ACCOUNT_UNAVAILABLE');
+      }
+
+      const { rate, convertedCents } = convertCents(
+        Number(r.amount_cents),
+        r.currency as CurrencyCode,
+        accRow.currency as CurrencyCode
+      );
+
+      await client.query(
+        `UPDATE account_balances
+         SET available_balance_cents = available_balance_cents + $1,
+             ledger_balance_cents = ledger_balance_cents + $1,
+             updated_at = NOW()
+         WHERE account_id = $2`,
+        [convertedCents, r.account_id]
+      );
+
+      const insTx = await client.query(
+        `INSERT INTO transactions (
+           reference, user_id, to_account_id, operation_type, amount_cents, currency,
+           exchange_rate, converted_amount_cents, target_currency, description, status,
+           idempotency_key, progress_stage, reviewed_by, review_note
+         ) VALUES ($1,$2,$3,'deposit',$4,$5,$6,$7,$8,$9,'completed',$10,'completed',$11,$12)
+         RETURNING *`,
+        [
+          generateRef('DVAL'),
+          r.user_id,
+          r.account_id,
+          Number(r.amount_cents),
+          r.currency,
+          rate,
+          convertedCents,
+          accRow.currency,
+          `Dépôt validé (${r.method_name}) — Réf. ${r.reference}`,
+          `deposit_req:${r.id}`,
+          input.adminUserId,
+          input.comment || 'Dépôt validé par l’administration',
+        ]
+      );
+
+      const updReq = await client.query(
+        `UPDATE deposit_requests
+         SET status = 'approved', transaction_id = $1, admin_comment = $2,
+             reviewed_by = $3, reviewed_by_label = $4, reviewed_at = NOW(), updated_at = NOW()
+         WHERE id = $5 AND status <> 'approved' RETURNING *`,
+        [
+          insTx.rows[0].id,
+          input.comment || 'Demande validée et créditée sur le compte.',
+          input.adminUserId,
+          input.adminLabel,
+          input.requestId,
+        ]
+      );
+
+      return {
+        request: this.mapPgDepositRequest(updReq.rows[0], false),
+        transaction: this.mapPgTx(insTx.rows[0]),
+        alreadyProcessed: false,
+      };
+    });
+  }
+
   async exportBackupSnapshot() {
     const [
       users,
       accounts,
       cards,
+      cardTransactions,
+      depositMethods,
+      depositRequests,
       beneficiaries,
       transactions,
       financingRequests,
@@ -2964,6 +4455,15 @@ class BankStore {
       this.listUsers(),
       this.listAllAccounts(),
       this.listAllCards(),
+      isPostgresConfigured
+        ? this.getPool().then((p) =>
+            p.query('SELECT * FROM card_transactions ORDER BY created_at DESC LIMIT 500').then((r) =>
+              r.rows.map((row) => this.mapPgCardTx(row))
+            )
+          )
+        : this.withLocalLock((s) => s.cardTransactions.map((ct) => ({ ...ct }))),
+      this.listDepositMethods(false),
+      this.listDepositRequests(),
       isPostgresConfigured
         ? this.getPool().then((p) =>
             p.query('SELECT * FROM beneficiaries ORDER BY created_at DESC').then((r) =>
@@ -3033,6 +4533,9 @@ class BankStore {
       users: users.map(({ passwordHash: _ph, pinHash: _pinh, ...safe }) => safe),
       accounts,
       cards,
+      cardTransactions,
+      depositMethods,
+      depositRequests,
       beneficiaries,
       transactions,
       financingRequests,
@@ -3048,3 +4551,4 @@ class BankStore {
 }
 
 export const bankStore = new BankStore();
+

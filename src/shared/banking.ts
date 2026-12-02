@@ -203,9 +203,93 @@ export type TransactionOperationType =
   | 'merchant_payment'
   | 'financing_disbursement'
   | 'admin_adjustment'
-  | 'regularization';
+  | 'regularization'
+  | 'card_topup'
+  | 'card_admin_credit'
+  | 'card_admin_debit';
 
 export type TransactionStatus = 'pending' | 'processing' | 'completed' | 'rejected' | 'cancelled';
+
+export type CardTransactionType =
+  | 'admin_credit'
+  | 'admin_debit'
+  | 'account_topup'
+  | 'deposit_topup'
+  | 'merchant_payment';
+
+export const CARD_TX_TYPE_LABELS: Record<CardTransactionType, string> = {
+  admin_credit: 'Crédit administratif',
+  admin_debit: 'Débit administratif',
+  account_topup: 'Rechargement depuis compte',
+  deposit_topup: 'Rechargement par dépôt',
+  merchant_payment: 'Paiement par carte',
+};
+
+export type DepositMethodStatus = 'active' | 'inactive';
+export type DepositRequestStatus =
+  | 'pending_validation'
+  | 'approved'
+  | 'rejected'
+  | 'info_requested';
+
+export const DEPOSIT_REQUEST_STATUS_LABELS: Record<DepositRequestStatus, string> = {
+  pending_validation: 'En attente de validation',
+  approved: 'Validé',
+  rejected: 'Rejeté',
+  info_requested: 'Informations demandées',
+};
+
+export type CardDeliveryStepKey =
+  | 'request_recorded'
+  | 'personalization'
+  | 'manufacturing'
+  | 'quality_check'
+  | 'shipped'
+  | 'delivered';
+
+export const CARD_DELIVERY_STEPS: Array<{
+  stepNumber: number;
+  key: CardDeliveryStepKey;
+  label: string;
+  description: string;
+}> = [
+  {
+    stepNumber: 1,
+    key: 'request_recorded',
+    label: 'Demande enregistrée',
+    description: 'Dossier de demande de carte enregistré et vérifié.',
+  },
+  {
+    stepNumber: 2,
+    key: 'personalization',
+    label: 'Personnalisation & sécurité',
+    description: 'Initialisation du profil de sécurité et paramètres de carte.',
+  },
+  {
+    stepNumber: 3,
+    key: 'manufacturing',
+    label: 'Fabrication de la carte',
+    description: 'Édition du support physique ou virtuel sécurisé.',
+  },
+  {
+    stepNumber: 4,
+    key: 'quality_check',
+    label: 'Contrôle qualité',
+    description: 'Vérification technique et conformité avant expédition.',
+  },
+  {
+    stepNumber: 5,
+    key: 'shipped',
+    label: 'Expédition sécurisée',
+    description: 'Pli sécurisé confié au service d’acheminement.',
+  },
+  {
+    stepNumber: 6,
+    key: 'delivered',
+    label: 'Carte livrée',
+    description: 'Carte réceptionnée et prête à être utilisée.',
+  },
+];
 
 export type TransferStage =
   | 'prepared'
@@ -285,7 +369,7 @@ export const TRANSFER_STAGE_LABELS: Record<TransferStage, string> = {
 };
 
 export const TX_TYPE_LABELS: Record<TransactionOperationType, string> = {
-  deposit: 'Dépôt',
+  deposit: 'Dépôt validé',
   withdrawal: 'Retrait',
   internal_transfer: 'Virement interne',
   beneficiary_transfer: 'Virement bénéficiaire',
@@ -294,6 +378,9 @@ export const TX_TYPE_LABELS: Record<TransactionOperationType, string> = {
   financing_disbursement: 'Versement de financement',
   admin_adjustment: 'Régularisation administrative',
   regularization: 'Écriture de régularisation',
+  card_topup: 'Rechargement carte',
+  card_admin_credit: 'Crédit carte (Admin)',
+  card_admin_debit: 'Débit carte (Admin)',
 };
 
 export const TX_STATUS_LABELS: Record<TransactionStatus, string> = {
