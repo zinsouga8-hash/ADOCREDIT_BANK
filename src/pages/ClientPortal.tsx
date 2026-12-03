@@ -559,9 +559,6 @@ export function ClientPortal({ onSwitchToAdmin }: { onSwitchToAdmin: () => void 
                           <span>{copiedId ? 'Copié !' : 'Copier l’identifiant'}</span>
                         </button>
                       </div>
-                      <p className="mt-2 text-[11px] leading-relaxed text-[#64748B] dark:text-slate-400">
-                        Cet identifiant personnalisé propre à ADOCREDIT BANK est généré à titre technique et ne constitue pas un IBAN français officiel utilisable pour recevoir ou envoyer de véritables virements bancaires externes.
-                      </p>
                     </div>
                   )}
 

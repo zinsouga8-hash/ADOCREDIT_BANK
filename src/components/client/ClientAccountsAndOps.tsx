@@ -272,9 +272,6 @@ export function AccountsView({
                     <span>{copiedAccId === selectedAccount.id ? 'Copié !' : 'Copier'}</span>
                   </button>
                 </div>
-                <p className="mt-1.5 text-[11px] leading-relaxed text-[#64748B] dark:text-slate-400">
-                  Identifiant fictif personnalisé ADOCREDIT BANK. Ne constitue pas un IBAN français officiel et ne permet pas de recevoir ou d’envoyer de véritables virements bancaires.
-                </p>
               </div>
             </div>
 
